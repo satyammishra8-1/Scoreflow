@@ -281,11 +281,13 @@ def _get_gemini_api_key() -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise ProviderConfigurationError("missing_api_key", "GEMINI_API_KEY is not configured")
-    # Header values cannot contain whitespace/control characters. Never log the key.
-    if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in api_key):
+    # Never log or include the key in validation errors.
+    if any(character.isspace() for character in api_key):
+        raise ProviderConfigurationError("invalid_api_key", "GEMINI_API_KEY contains whitespace")
+    if any(ord(character) < 32 or ord(character) == 127 for character in api_key):
         raise ProviderConfigurationError(
             "invalid_api_key_format",
-            "GEMINI_API_KEY contains whitespace or invalid header characters; replace it with the exact key from Google AI Studio.",
+            "GEMINI_API_KEY contains invalid header characters",
         )
     return api_key
 

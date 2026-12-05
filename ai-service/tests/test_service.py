@@ -523,11 +523,12 @@ class EvaluationSchemaServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["detail"]["reason"], "GEMINI_API_KEY is not configured")
 
     def test_gemini_api_key_rejects_embedded_whitespace_without_exposing_value(self):
-        for invalid_key in ("key\\nInjected: value", "key with space", "key\\tvalue"):
+        for invalid_key in ("key\nInjected: value", "key with space", "key\tvalue"):
             with patch.dict(os.environ, {"GEMINI_API_KEY": invalid_key}):
                 with self.assertRaises(main.ProviderConfigurationError) as raised:
                     main._get_gemini_api_key()
-            self.assertEqual(raised.exception.code, "invalid_api_key_format")
+            self.assertEqual(raised.exception.code, "invalid_api_key")
+            self.assertEqual(raised.exception.reason, "GEMINI_API_KEY contains whitespace")
             self.assertNotIn(invalid_key, str(raised.exception))
 
     def test_gemini_api_key_trims_outer_whitespace(self):
