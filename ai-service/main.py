@@ -276,6 +276,22 @@ class ProviderResponseError(Exception):
         self.reason = reason
 
 
+def _get_gemini_api_key() -> str:
+    """Read and validate the Gemini key before it is used as an HTTP header."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise ProviderConfigurationError("missing_api_key", "GEMINI_API_KEY is not configured")
+    # Never log or include the key in validation errors.
+    if any(character.isspace() for character in api_key):
+        raise ProviderConfigurationError("invalid_api_key", "GEMINI_API_KEY contains whitespace")
+    if any(ord(character) < 32 or ord(character) == 127 for character in api_key):
+        raise ProviderConfigurationError(
+            "invalid_api_key_format",
+            "GEMINI_API_KEY contains invalid header characters",
+        )
+    return api_key
+
+
 def _gemini_error_metadata(error: Exception) -> dict[str, object]:
     """Extract only provider error identifiers; never log its raw message/details."""
     details = getattr(error, "details", None)
@@ -311,6 +327,14 @@ def _safe_provider_error(error: Exception, operation: str = "LLM report") -> Non
         reasons,
         category,
     )
+    if type(error).__name__ == "LocalProtocolError":
+        logger.warning(
+            "%s transport diagnostic (http_proxy_configured=%s, https_proxy_configured=%s, all_proxy_configured=%s)",
+            operation,
+            bool(os.getenv("HTTP_PROXY") or os.getenv("http_proxy")),
+            bool(os.getenv("HTTPS_PROXY") or os.getenv("https_proxy")),
+            bool(os.getenv("ALL_PROXY") or os.getenv("all_proxy")),
+        )
 
 
 async def _generate_with_openai(data: ReportRequest) -> tuple[ReportContent, str]:
@@ -334,13 +358,12 @@ async def _generate_with_openai(data: ReportRequest) -> tuple[ReportContent, str
 
 
 async def _generate_with_gemini(data: ReportRequest) -> tuple[ReportContent, str]:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise ProviderConfigurationError("missing_api_key", "GEMINI_API_KEY is not configured")
+    api_key = _get_gemini_api_key()
     model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     messages = build_messages(data.model_dump())
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90_000))
+    client = None
     try:
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90_000))
         response = await client.aio.models.generate_content(
             model=model,
             contents=messages[1]["content"],
@@ -355,7 +378,8 @@ async def _generate_with_gemini(data: ReportRequest) -> tuple[ReportContent, str
         code, reason = _classify_gemini_error(error)
         raise ProviderResponseError(code, reason) from error
     finally:
-        await client.aio.aclose()
+        if client is not None:
+            await client.aio.aclose()
     try:
         if not response.text:
             raise ValueError("Empty structured response")
@@ -404,6 +428,8 @@ def _classify_gemini_error(error: Exception) -> tuple[str, str]:
     provider_message = root.get("message", "") if isinstance(root, dict) else ""
     message = (provider_message or str(error)).lower() if isinstance(provider_message, str) else str(error).lower()
     reasons = set(metadata["provider_reasons"])
+    if type(error).__name__ == "LocalProtocolError":
+        return "transport_protocol_error", "The Gemini HTTP client rejected a request header or transport configuration"
     if status == 401 or "api key not valid" in message or "api key is invalid" in message or "invalid api key" in message or provider_status == "UNAUTHENTICATED":
         return "invalid_api_key", "Gemini rejected the configured API key"
     if status == 403 or provider_status == "PERMISSION_DENIED":
@@ -458,9 +484,7 @@ async def _generate_schema_with_openai(data: EvaluationSchemaRequest, *, repair_
 
 
 async def _generate_schema_with_gemini(data: EvaluationSchemaRequest, *, repair_attempt: bool = False) -> tuple[EvaluationSchema, str]:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise ProviderConfigurationError("missing_api_key", "GEMINI_API_KEY is not configured")
+    api_key = _get_gemini_api_key()
     model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     messages = build_evaluation_schema_messages(data.model_dump(), repair_attempt=repair_attempt)
     client = None

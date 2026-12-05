@@ -522,6 +522,37 @@ class EvaluationSchemaServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["detail"]["code"], "missing_api_key")
         self.assertEqual(response.json()["detail"]["reason"], "GEMINI_API_KEY is not configured")
 
+    def test_gemini_api_key_rejects_embedded_whitespace_without_exposing_value(self):
+        for invalid_key in ("key\nInjected: value", "key with space", "key\tvalue"):
+            with patch.dict(os.environ, {"GEMINI_API_KEY": invalid_key}):
+                with self.assertRaises(main.ProviderConfigurationError) as raised:
+                    main._get_gemini_api_key()
+            self.assertEqual(raised.exception.code, "invalid_api_key")
+            self.assertEqual(raised.exception.reason, "GEMINI_API_KEY contains whitespace")
+            self.assertNotIn(invalid_key, str(raised.exception))
+
+    def test_gemini_api_key_trims_outer_whitespace(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "  valid-test-key  "}):
+            self.assertEqual(main._get_gemini_api_key(), "valid-test-key")
+
+    def test_local_protocol_error_is_classified_without_logging_secrets(self):
+        error = httpx.LocalProtocolError("Illegal header value b'secret-test-value'")
+        self.assertEqual(main._classify_gemini_error(error)[0], "transport_protocol_error")
+        with self.assertLogs(main.logger, level="WARNING") as captured:
+            main._safe_provider_error(error, "LLM evaluation schema")
+        output = " ".join(captured.output)
+        self.assertIn("exception=LocalProtocolError", output)
+        self.assertIn("category=transport_protocol_error", output)
+        self.assertNotIn("secret-test-value", output)
+
+    async def test_gemini_client_initialization_error_is_wrapped_and_logged(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "valid-test-key"}), patch.object(
+            main.genai, "Client", side_effect=httpx.LocalProtocolError("invalid header")
+        ):
+            with self.assertRaises(main.ProviderResponseError) as raised:
+                await main._generate_schema_with_gemini(main.EvaluationSchemaRequest(**SCHEMA_REQUEST))
+        self.assertEqual(raised.exception.code, "transport_protocol_error")
+
     async def test_gemini_malformed_json_is_rejected_as_malformed_response(self):
         generate_content = AsyncMock(return_value=SimpleNamespace(text='{"title":'))
         close = AsyncMock()
