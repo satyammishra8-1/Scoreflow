@@ -1,4 +1,4 @@
-.evaluation-session-page { display: block; min-height: 100vh; background: #f3f6fb; }
+.evaluation-session-page { display: block; min-height: 100vh; background: #f3f6fb; color: #1d2b42; }
 
 .evaluation-session-main {
 
@@ -10,11 +10,11 @@
 
 }
 
-.evaluation-session-nav { position: sticky; z-index: 15; top: 0; display: flex; min-height: 64px; align-items: center; gap: 18px; padding: 0 30px; border-bottom: 1px solid #e2e8f2; background: rgba(255, 255, 255, .97); }
+.evaluation-session-nav { position: sticky; z-index: 15; top: 0; display: flex; min-height: 64px; align-items: center; gap: 18px; padding: 0 30px; border-bottom: 1px solid #e2e8f2; background: #fff; }
 .evaluation-session-brand { display: inline-flex; align-items: center; gap: 9px; color: #172033; font-size: 16px; font-weight: 700; text-decoration: none; white-space: nowrap; }
 .evaluation-session-brand .dashboard-brand-mark { margin: 0; }
-.evaluation-session-return { margin-left: auto; color: #526078; font-size: 13px; font-weight: 600; text-decoration: none; }
-.evaluation-session-logout { border: 0; padding: 8px 10px; border-radius: 6px; color: #526078; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
+.evaluation-session-return { margin-left: auto; color: #43516a; font-size: 13px; font-weight: 600; text-decoration: none; }
+.evaluation-session-logout { border: 0; padding: 8px 10px; border-radius: 6px; color: #43516a; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
 .evaluation-session-return:hover, .evaluation-session-logout:hover { color: #3158c9; }
 
 .evaluation-session-heading {
@@ -35,7 +35,7 @@
 
   margin: 0;
 
-  color: #1b2538;
+  color: #17243b;
 
   font-size: 28px;
 
@@ -47,7 +47,7 @@
   gap: 10px;
   padding: 14px 16px;
   border: 1px solid #e2e8f2;
-  border-radius: 12px;
+  border-radius: 14px;
   background: #fff;
   box-shadow: 0 4px 14px rgba(26, 38, 60, 0.06);
 }
@@ -160,7 +160,7 @@
 
   border: 1px solid #e7ebf2;
 
-  border-radius: 12px;
+  border-radius: 14px;
 
   background: #fff;
 
@@ -172,7 +172,7 @@
 
   margin: 0;
 
-  color: #202b40;
+  color: #17243b;
 
   font-size: 18px;
 
@@ -254,7 +254,7 @@
 
 .team-overview dt {
 
-  color: #7a8497;
+  color: #53627a;
 
   font-size: 10px;
 
@@ -314,7 +314,7 @@
 
 .team-member-list span {
 
-  color: #7a8497;
+  color: #59677e;
 
   font-size: 11px;
 
@@ -400,7 +400,7 @@
 
   margin: 0;
 
-  color: #7a8497;
+  color: #59677e;
 
   font-size: 11px;
 
@@ -470,7 +470,7 @@
 
 .member-info small {
 
-  color: #7a8497;
+  color: #59677e;
 
   font-size: 10px;
 
@@ -580,7 +580,7 @@
 
   margin: 0;
 
-  color: #7a8497;
+  color: #59677e;
 
   font-size: 12px;
 
@@ -624,7 +624,7 @@
 
 .summary-stat span {
 
-  color: #7a8497;
+  color: #53627a;
 
   font-size: 10px;
 
@@ -830,7 +830,7 @@
 
   display: block;
 
-  color: #7a8497;
+  color: #59677e;
 
   font-size: 10px;
 
@@ -1369,7 +1369,7 @@
 @media (max-width: 640px) {
   .evaluation-session-main {
     width: 100%;
-    padding: 14px 12px 28px;
+    padding: 16px 14px 30px;
   }
 
   .evaluation-session-nav {
@@ -1399,7 +1399,7 @@
   .evaluation-session-heading {
     width: 100%;
     gap: 12px;
-    margin: 18px 0;
+    margin: 16px 0 18px;
   }
 
   .evaluation-session-heading h1 {
@@ -1410,7 +1410,9 @@
   .evaluation-session-timer {
     width: 100%;
     min-width: 0;
-    padding: 13px;
+    gap: 12px;
+    padding: 15px;
+    border-radius: 16px;
   }
 
   .evaluation-session-timer strong {
@@ -1431,7 +1433,7 @@
   .evaluation-timer-button {
     flex: 1 1 0;
     min-width: 0;
-    min-height: 42px;
+    min-height: 44px;
   }
 
   .evaluation-panel {
@@ -1443,13 +1445,46 @@
 
   .evaluation-card {
     width: 100%;
-    padding: 14px;
-    border-radius: 11px;
+    padding: 16px;
+    border-radius: 16px;
   }
 
   .evaluation-section-header {
     align-items: flex-start;
     flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+
+  .team-overview dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .team-overview dl > div {
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid #e8edf5;
+    border-radius: 12px;
+    background: #f8faff;
+  }
+
+  .team-overview dl > div:nth-child(3),
+  .team-overview dl > div:nth-child(4) {
+    grid-column: 1 / -1;
+  }
+
+  .team-overview dt {
+    color: #53627a;
+    font-size: 10px;
+  }
+
+  .team-overview dd {
+    color: #263650;
+    font-size: 13px;
+  }
+
+  .team-member-list {
+    gap: 9px;
   }
 
   .evaluation-summary-grid {
@@ -1463,6 +1498,11 @@
     width: 100%;
     min-height: 0;
     padding: 12px;
+    border-radius: 12px;
+  }
+
+  .summary-stat span {
+    color: #53627a;
   }
 
   .summary-stat strong {
@@ -1529,8 +1569,15 @@
   .evaluation-submit-panel {
     position: static;
     width: 100%;
-    padding: 14px;
+    margin-top: 14px;
+    padding: 16px;
     gap: 13px;
+    border-radius: 16px;
+  }
+
+  .scores-card,
+  .feedback-card {
+    margin-top: 0;
   }
 
   .evaluation-actions {
@@ -1565,8 +1612,8 @@
 /* Very narrow phones. */
 @media (max-width: 380px) {
   .evaluation-session-main {
-    padding-right: 10px;
-    padding-left: 10px;
+    padding-right: 12px;
+    padding-left: 12px;
   }
 
   .evaluation-session-nav {
@@ -1585,7 +1632,15 @@
   }
 
   .evaluation-card {
-    padding: 12px;
+    padding: 14px;
+  }
+
+  .team-overview dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .team-overview dl > div {
+    grid-column: auto;
   }
 
   .evaluation-session-heading h1 {

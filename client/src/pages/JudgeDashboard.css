@@ -82,7 +82,7 @@
 }
 
 .judge-profile-info span {
-  color: #8994a8;
+  color: #66738a;
   font-size: 11px;
 }
 
@@ -252,7 +252,7 @@
 }
 
 .judge-stat-card > div > span {
-  color: #77839a;
+  color: #5f6d84;
   font-size: 12px;
 }
 
@@ -263,7 +263,7 @@
 }
 
 .judge-stat-card small {
-  color: #a0a9b8;
+  color: #65738a;
   font-size: 10px;
 }
 
@@ -283,7 +283,7 @@
 }
 
 .judge-section-eyebrow {
-  color: #8b96aa;
+  color: #5f6d84;
   font-size: 9px;
 }
 
@@ -317,7 +317,7 @@
 
 .judge-progress-panel > p {
   margin: 10px 0 0;
-  color: #8994a8;
+  color: #65738a;
   font-size: 11px;
 }
 
@@ -338,7 +338,7 @@
 
 .judge-teams-heading p {
   margin: 7px 0 0;
-  color: #8490a5;
+  color: #65738a;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -372,7 +372,7 @@
   border: 1px solid #e2e8f1;
   border-radius: 10px;
   background: white;
-  color: #8994a8;
+  color: #66738a;
 }
 
 .judge-search-box > span {
@@ -390,6 +390,11 @@
   font-size: 12px;
 }
 
+.judge-search-box input::placeholder {
+  color: #66738a;
+  opacity: 1;
+}
+
 .judge-filter-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -402,7 +407,7 @@
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
-  color: #77839a;
+  color: #5f6d84;
   font: inherit;
   font-size: 11px;
   font-weight: 650;
@@ -452,7 +457,7 @@
 }
 
 .judge-team-number {
-  color: #8995a9;
+  color: #5f6d84;
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 1.2px;
@@ -501,7 +506,7 @@
 }
 
 .judge-project-block > span {
-  color: #8c97a9;
+  color: #5f6d84;
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 1px;
@@ -517,7 +522,7 @@
 
 .judge-project-placeholder {
   margin: 0;
-  color: #a0a9b8;
+  color: #66738a;
   font-size: 12px;
 }
 
@@ -574,7 +579,7 @@
 }
 
 .judge-member-details small {
-  color: #9aa4b4;
+  color: #66738a;
   font-size: 10px;
   overflow-wrap: anywhere;
 }
@@ -605,7 +610,7 @@
 }
 
 .judge-card-footer > span {
-  color: #8994a8;
+  color: #66738a;
   font-size: 10px;
 }
 
@@ -722,7 +727,7 @@
   justify-content: space-between;
   gap: 15px;
   padding: 25px 2px 0;
-  color: #9aa4b4;
+  color: #66738a;
   font-size: 10px;
 }
 
@@ -802,7 +807,7 @@
   .judge-welcome {
     margin-top: 18px;
     padding: 21px;
-    border-radius: 15px;
+    border-radius: 16px;
   }
 
   .judge-welcome h1 {
@@ -818,28 +823,26 @@
   }
 
   .judge-stats-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    margin-top: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 14px;
   }
 
   .judge-stat-card {
-    display: grid;
-    justify-items: start;
-    gap: 9px;
-    padding: 12px 10px;
-    border-radius: 12px;
+    gap: 12px;
+    padding: 15px 14px;
+    border-radius: 16px;
   }
 
   .judge-stat-icon {
-    width: 32px;
-    height: 32px;
-    border-radius: 9px;
-    font-size: 15px;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    font-size: 16px;
   }
 
   .judge-stat-card > div > span {
-    font-size: 10px;
+    font-size: 11px;
   }
 
   .judge-stat-card strong {
@@ -847,12 +850,15 @@
   }
 
   .judge-stat-card small {
-    display: none;
+    display: block;
+    color: #65738a;
+    font-size: 10px;
   }
 
   .judge-progress-panel {
-    margin-top: 12px;
+    margin-top: 14px;
     padding: 16px;
+    border-radius: 16px;
   }
 
   .judge-progress-heading h2 {
@@ -864,7 +870,7 @@
   }
 
   .judge-teams-section {
-    margin-top: 26px;
+    margin-top: 28px;
   }
 
   .judge-teams-heading {
@@ -910,6 +916,10 @@
     padding: 16px;
   }
 
+  .judge-team-card {
+    border-radius: 16px;
+  }
+
   .judge-team-header h3 {
     font-size: 18px;
   }
@@ -950,11 +960,12 @@
   }
 
   .judge-stats-grid {
-    gap: 5px;
+    grid-template-columns: 1fr;
+    gap: 10px;
   }
 
   .judge-stat-card {
-    padding: 10px 7px;
+    padding: 12px 14px;
   }
 
   .judge-stat-card strong {
