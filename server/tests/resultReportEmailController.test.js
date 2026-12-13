@@ -43,13 +43,32 @@ function fixture({ teams, reportTeams, evaluationStatus = 'COMPLETED', failEmail
   const sent = [];
   let deliveryNumber = 0;
   const eventModel = { findById: (id) => ({ select() { return this; }, lean: async () => String(id) === eventId ? { _id: eventId, name: 'TechNova Showcase' } : null }) };
-  const teamModel = { findOne: (query) => ({ lean: async () => storedTeams.find((team) => String(team._id) === String(query._id) && String(team.eventId) === String(query.eventId)) || null }) };
+  const teamModel = {
+    find: (query) => ({
+      select() { return this; },
+      lean: async () => storedTeams.filter((team) => String(team.eventId) === String(query.eventId)
+        && query._id.$in.map(String).includes(String(team._id))),
+    }),
+    findOne: (query) => ({ lean: async () => storedTeams.find((team) => String(team._id) === String(query._id) && String(team.eventId) === String(query.eventId)) || null }),
+  };
   const judgeModel = { find: (query) => ({ lean: async () => String(query.eventId) === eventId ? [{ _id: judgeId, eventId, assignedTeamIds: storedTeams.map((team) => String(team._id)) }] : [] }) };
-  const evaluationModel = { find: (query) => ({ lean: async () => storedTeams.filter((team) => String(team._id) === String(query.teamId)).map((team) => ({
+  const evaluationModel = { find: (query) => ({ lean: async () => storedTeams.filter((team) => (
+    String(team.eventId) === String(query.eventId)
+    && (query.teamId?.$in || [query.teamId]).map(String).includes(String(team._id))
+  )).map((team) => ({
     eventId, teamId: String(team._id), judgeId, status: evaluationStatus,
   })) }) };
   const configModel = { findOne: () => ({ lean: async () => null }) };
-  const reportModel = { findOne: (query) => ({ lean: async () => reports.get(String(query.team)) || null }) };
+  const reportModel = {
+    find: (query) => ({
+      select() { return this; },
+      lean: async () => [...reports.values()].filter((report) => (
+        String(report.event) === String(query.event)
+        && (query.team?.$in || [query.team]).map(String).includes(String(report.team))
+      )),
+    }),
+    findOne: (query) => ({ lean: async () => reports.get(String(query.team)) || null }),
+  };
   const deliveryModel = {
     create: async (record) => {
       if ([...deliveries.values()].some((entry) => String(entry.event) === String(record.event)
@@ -69,7 +88,13 @@ function fixture({ teams, reportTeams, evaluationStatus = 'COMPLETED', failEmail
       Object.assign(saved, update.$set);
       return saved;
     } }),
-    find: (query) => ({ sort() { return this; }, lean: async () => [...deliveries.values()].filter((entry) => String(entry.event) === String(query.event)).sort((a, b) => b.createdAt - a.createdAt) }),
+    updateMany: async () => ({ modifiedCount: 0 }),
+    find: (query) => ({
+      select() { return this; },
+      sort() { return this; },
+      limit() { return this; },
+      lean: async () => [...deliveries.values()].filter((entry) => String(entry.event) === String(query.event)).sort((a, b) => b.createdAt - a.createdAt),
+    }),
   };
   const sendEmail = async (payload) => {
     sent.push(payload);
@@ -183,8 +208,10 @@ test('bulk sends are isolated by team and one failure does not stop other teams'
   });
   const res = response();
   await fx.controller.sendReportsBulk({ params: { eventId }, body: { teamIds: [teamOneId, teamTwoId], requestId: 'bulk-request-123456' } }, res);
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.body.data.map((item) => item.status), ['Accepted', 'Failed']);
+  assert.equal(res.statusCode, 202);
+  assert.deepEqual(res.body.data.map((item) => item.status), ['Sending', 'Failed']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([...fx.deliveries.values()].map((item) => item.status), ['Accepted']);
   assert.deepEqual(fx.sent.map(({ recipientEmail }) => recipientEmail), ['asha@example.test']);
 });
 
@@ -207,10 +234,11 @@ test('a concurrent repeated click with a different request ID cannot start a sec
   const fx = fixture({ sendEmailImpl: async () => { notifyStarted(); await gate; return { accepted: true, status: 'accepted' }; } });
   const firstPromise = post(fx, teamOneId, 'request-concurrent-001');
   await started;
+  const sentBeforeRetry = fx.sent.length;
   const repeated = await post(fx, teamOneId, 'request-concurrent-002');
   assert.equal(repeated.body.status, 'Sending');
   assert.equal(repeated.body.replayed, true);
-  assert.equal(fx.sent.length, 1);
+  assert.equal(fx.sent.length, sentBeforeRetry);
   release();
   assert.equal((await firstPromise).body.status, 'Accepted');
 });
