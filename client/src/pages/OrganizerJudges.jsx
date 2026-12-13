@@ -40,23 +40,24 @@ function getApiErrorMessage(error, fallback) {
 }
 
 async function fetchJudges(eventId) {
-  try {
-    const response = await API.get(`/events/${encodeURIComponent(eventId)}/judges`);
-    return (response.data.data || [])
-      .map(toUiJudge)
-      .filter((judge) => judge && String(judge.eventId) === String(eventId));
-  } catch {
-    return [];
+  const response = await API.get(`/events/${encodeURIComponent(eventId)}/judges`);
+  if (!response.data?.success || !Array.isArray(response.data?.data)) {
+    throw new Error(response.data?.error || 'The judge list response was invalid.');
   }
+  return response.data.data
+    .map(toUiJudge)
+    .filter((judge) => judge && String(judge.eventId) === String(eventId));
 }
 
 function JudgeModal({ onClose, onSave, existingJudge }) {
   const [name, setName] = useState(existingJudge?.name || '');
   const [email, setEmail] = useState(existingJudge?.email || '');
   const [error, setError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   async function submit(event) {
     event.preventDefault();
+    if (isSaving) return;
     const cleanName = name.trim();
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanName || !cleanEmail) {
@@ -67,35 +68,40 @@ function JudgeModal({ onClose, onSave, existingJudge }) {
       setError('Enter a valid email address.');
       return;
     }
-    const result = await onSave({ id: existingJudge?.id, name: cleanName, email: cleanEmail });
-    if (!result.ok) setError(result.error);
+    setIsSaving(true);
+    try {
+      const result = await onSave({ id: existingJudge?.id, name: cleanName, email: cleanEmail });
+      if (!result.ok) setError(result.error);
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   return (
     <div className="judges-modal-backdrop" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
+      if (!isSaving && event.target === event.currentTarget) onClose();
     }}>
-      <section className="judges-modal" role="dialog" aria-modal="true" aria-labelledby="add-judge-title">
+      <section className="judges-modal" role="dialog" aria-modal="true" aria-busy={isSaving} aria-labelledby="add-judge-title">
         <div className="judges-modal-header">
           <div>
             <p className="judges-eyebrow">JUDGE MANAGEMENT</p>
             <h2 id="add-judge-title">{existingJudge ? 'Edit Judge' : 'Add Judge'}</h2>
           </div>
-          <button className="judges-close-button" type="button" onClick={onClose} aria-label="Close judge form">×</button>
+          <button className="judges-close-button" type="button" onClick={onClose} disabled={isSaving} aria-label="Close judge form">×</button>
         </div>
         <form className="judges-form" onSubmit={submit}>
           <label className="judges-form-field">
             <span>Judge Name</span>
-            <input autoFocus value={name} onChange={(event) => setName(event.target.value)} required maxLength="100" />
+            <input autoFocus value={name} onChange={(event) => setName(event.target.value)} required maxLength="100" disabled={isSaving} />
           </label>
           <label className="judges-form-field">
             <span>Email</span>
-            <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength="254" />
+            <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength="254" disabled={isSaving} />
           </label>
           {error && <p className="judges-form-error" role="alert">{error}</p>}
           <div className="judges-form-actions">
-            <button className="judges-secondary-button" type="button" onClick={onClose}>Cancel</button>
-            <button className="judges-primary-button" type="submit">{existingJudge ? 'Save Changes' : 'Add Judge'}</button>
+            <button className="judges-secondary-button" type="button" onClick={onClose} disabled={isSaving}>Cancel</button>
+            <button className="judges-primary-button" type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : existingJudge ? 'Save Changes' : 'Add Judge'}</button>
           </div>
         </form>
       </section>
@@ -103,9 +109,10 @@ function JudgeModal({ onClose, onSave, existingJudge }) {
   );
 }
 
-function AssignTeamsModal({ judge, teams, onClose, onSave }) {
+function AssignTeamsModal({ judge, teams, teamsLoading, teamsLoadError, onClose, onSave }) {
   const [selectedIds, setSelectedIds] = useState([]);
   const [error, setError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   if (!judge) return null;
 
@@ -116,23 +123,29 @@ function AssignTeamsModal({ judge, teams, onClose, onSave }) {
   }
 
   async function save() {
-    const result = await onSave(judge.id, selectedIds);
-    if (result.ok) onClose();
-    else setError(result.error);
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      const result = await onSave(judge.id, selectedIds);
+      if (result.ok) onClose();
+      else setError(result.error);
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   return (
     <div className="judges-modal-backdrop" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
+      if (!isSaving && event.target === event.currentTarget) onClose();
     }}>
-      <section className="judges-modal" role="dialog" aria-modal="true" aria-labelledby="assign-teams-title">
+      <section className="judges-modal" role="dialog" aria-modal="true" aria-busy={isSaving} aria-labelledby="assign-teams-title">
         <div className="judges-modal-header">
           <div>
             <p className="judges-eyebrow">TEAM ASSIGNMENT</p>
             <h2 id="assign-teams-title">Assign Teams</h2>
             <p className="judges-modal-subtitle">Choose teams for {judge.name}.</p>
           </div>
-          <button className="judges-close-button" type="button" onClick={onClose} aria-label="Close team assignment">×</button>
+          <button className="judges-close-button" type="button" onClick={onClose} disabled={isSaving} aria-label="Close team assignment">×</button>
         </div>
         <div className="judges-team-options">
           {teams.map((team) => {
@@ -142,19 +155,23 @@ function AssignTeamsModal({ judge, teams, onClose, onSave }) {
                 <input
                   type="checkbox"
                   checked={judge.teamIds.includes(teamId) || selectedIds.includes(teamId)}
-                  disabled={judge.teamIds.includes(teamId)}
+                  disabled={isSaving || teamsLoadError || judge.teamIds.includes(teamId)}
                   onChange={() => toggleTeam(teamId)}
                 />
                 <span><strong>{team.number} · {team.name}</strong><small>{team.project}</small></span>
               </label>
             );
           })}
-          {teams.length === 0 && <p className="judges-empty-message">No teams are available for this event yet.</p>}
+          {teamsLoading
+            ? <p className="judges-empty-message" role="status">Loading teams…</p>
+            : teamsLoadError
+              ? <p className="judges-form-error" role="alert">{teamsLoadError}</p>
+            : teams.length === 0 && <p className="judges-empty-message">No teams are available for this event yet.</p>}
         </div>
         {error && <p className="judges-form-error" role="alert">{error}</p>}
         <div className="judges-form-actions">
-          <button className="judges-secondary-button" type="button" onClick={onClose}>Cancel</button>
-          <button className="judges-primary-button" type="button" onClick={save}>Save Assignment</button>
+          <button className="judges-secondary-button" type="button" onClick={onClose} disabled={isSaving}>Cancel</button>
+          <button className="judges-primary-button" type="button" onClick={save} disabled={isSaving || teamsLoading || Boolean(teamsLoadError)}>{isSaving ? 'Saving…' : 'Save Assignment'}</button>
         </div>
       </section>
     </div>
@@ -240,12 +257,31 @@ function OrganizerJudges() {
 
 function OrganizerJudgesEvent({ eventId }) {
   const [teams, setTeams] = useState([]);
+  const [teamsLoadError, setTeamsLoadError] = useState('');
+  const [isLoadingTeams, setIsLoadingTeams] = useState(true);
   const [evaluationSessions, setEvaluationSessions] = useState([]);
   const [judges, setJudges] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [pageError, setPageError] = useState('');
+  const [pageNotice, setPageNotice] = useState('');
+  const [resendingJudgeId, setResendingJudgeId] = useState('');
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [editingJudge, setEditingJudge] = useState(null);
+  const [assigningJudge, setAssigningJudge] = useState(null);
+  const [selectedJudge, setSelectedJudge] = useState(null);
+  const [isLoadingJudges, setIsLoadingJudges] = useState(true);
   useEffect(() => {
     let cancelled = false;
+    setIsLoadingJudges(true);
     fetchJudges(eventId).then((loaded) => {
       if (!cancelled) setJudges(loaded);
+    }).catch((error) => {
+      if (!cancelled) {
+        setJudges([]);
+        setPageError(getApiErrorMessage(error, 'Unable to load judges for this event.'));
+      }
+    }).finally(() => {
+      if (!cancelled) setIsLoadingJudges(false);
     });
     return () => { cancelled = true; };
   }, [eventId]);
@@ -253,18 +289,29 @@ function OrganizerJudgesEvent({ eventId }) {
     let cancelled = false;
     API.get(`/events/${encodeURIComponent(eventId)}/evaluations`)
       .then((response) => {
-        if (!cancelled) setEvaluationSessions(Array.isArray(response.data?.data) ? response.data.data : []);
+        if (!cancelled) {
+          if (response.data?.success && Array.isArray(response.data?.data)) setEvaluationSessions(response.data.data);
+          else setPageError(response.data?.error || 'Unable to load evaluation progress.');
+        }
       })
-      .catch(() => {
-        if (!cancelled) setEvaluationSessions([]);
+      .catch((error) => {
+        if (!cancelled) {
+          setEvaluationSessions([]);
+          setPageError(getApiErrorMessage(error, 'Unable to load evaluation progress.'));
+        }
       });
     return () => { cancelled = true; };
   }, [eventId]);
   useEffect(() => {
     let cancelled = false;
     async function loadTeams() {
+      setIsLoadingTeams(true);
+      setTeamsLoadError('');
       try {
         const response = await API.get(`/events/${encodeURIComponent(eventId)}/teams`);
+        if (!response.data?.success || !Array.isArray(response.data?.data)) {
+          throw new Error(response.data?.error || 'The team list response was invalid.');
+        }
         const list = Array.isArray(response.data?.data) ? response.data.data : [];
         if (!cancelled) {
           setTeams(
@@ -276,8 +323,15 @@ function OrganizerJudgesEvent({ eventId }) {
             })).filter((team) => String(team.eventId) === String(eventId)),
           );
         }
-      } catch {
-        // Teams load failure is non-fatal; the assignment modal will show empty options.
+      } catch (error) {
+        if (!cancelled) {
+          const message = getApiErrorMessage(error, 'Unable to load teams for this event.');
+          setTeams([]);
+          setTeamsLoadError(message);
+          setPageError(message);
+        }
+      } finally {
+        if (!cancelled) setIsLoadingTeams(false);
       }
     }
     loadTeams();
@@ -285,15 +339,6 @@ function OrganizerJudgesEvent({ eventId }) {
       cancelled = true;
     };
   }, [eventId]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [pageError, setPageError] = useState('');
-  const [pageNotice, setPageNotice] = useState('');
-  const [resendingJudgeId, setResendingJudgeId] = useState('');
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [editingJudge, setEditingJudge] = useState(null);
-  const [assigningJudge, setAssigningJudge] = useState(null);
-  const [selectedJudge, setSelectedJudge] = useState(null);
-
   const filteredJudges = judges.filter((judge) => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return true;
@@ -388,25 +433,47 @@ function OrganizerJudgesEvent({ eventId }) {
   }
 
   async function assignTeams(judgeId, teamIds) {
-  const judge = judges.find((item) => item.id === judgeId);
-  if (!judge) return { ok: false, error: 'This judge could not be found.' };
-  try {
+    const judge = judges.find((item) => item.id === judgeId);
+    if (!judge) return { ok: false, error: 'This judge could not be found.' };
     const additions = [...new Set(teamIds)].filter((id) => teams.some((team) => getTeamId(team) === id) && !judge.teamIds.includes(id));
     if (!additions.length) return { ok: false, error: 'Select at least one new team.' };
-    for (const teamId of additions) {
-      await API.post(`/judges/${encodeURIComponent(judgeId)}/teams/${encodeURIComponent(teamId)}`, null, { params: { eventId } });
+    let committed = 0;
+    try {
+      for (const teamId of additions) {
+        await API.post(`/judges/${encodeURIComponent(judgeId)}/teams/${encodeURIComponent(teamId)}`, null, { params: { eventId } });
+        committed += 1;
+      }
+    } catch (error) {
+      const originalMessage = getApiErrorMessage(error, 'Failed to assign teams to this judge.');
+      if (committed > 0) {
+        try {
+          const refreshedJudges = await fetchJudges(eventId);
+          setJudges(refreshedJudges);
+          setAssigningJudge(refreshedJudges.find((item) => item.id === judgeId) || judge);
+        } catch (refreshError) {
+          const message = `Assignment partially completed: ${committed} team${committed === 1 ? '' : 's'} were saved, but the judge list could not be refreshed. Reload before retrying. ${getApiErrorMessage(refreshError, '')}`;
+          setPageError(message);
+          return { ok: false, error: message };
+        }
+        const message = `Assignment partially completed: ${committed} team${committed === 1 ? '' : 's'} were saved before an error: ${originalMessage}`;
+        setPageError(message);
+        return { ok: false, error: message };
+      }
+      setPageError(originalMessage);
+      return { ok: false, error: originalMessage };
     }
-    const loaded = await fetchJudges(eventId);
-    setJudges(loaded);
+
+    try {
+      setJudges(await fetchJudges(eventId));
+    } catch (error) {
+      const message = `Teams were assigned, but the judge list could not be refreshed. Reload before retrying. ${getApiErrorMessage(error, '')}`;
+      setPageError(message);
+      return { ok: false, error: message };
+    }
     setAssigningJudge(null);
     setPageError('');
     return { ok: true };
-  } catch (error) {
-    const message = getApiErrorMessage(error, 'Failed to assign teams to this judge.');
-    setPageError(message);
-    return { ok: false, error: message };
   }
-}
 
   async function removeTeamAssignment(judgeId, teamId) {
     try {
@@ -447,7 +514,7 @@ function OrganizerJudgesEvent({ eventId }) {
               <h1>Judge Management</h1>
               <p>Manage judges, team assignments, and evaluation progress.</p>
             </div>
-            <button className="judges-primary-button" type="button" onClick={() => setIsAddOpen(true)}>
+            <button className="judges-primary-button" type="button" onClick={() => setIsAddOpen(true)} disabled={isLoadingJudges}>
               <span aria-hidden="true">+</span> Add Judge
             </button>
           </div>
@@ -526,7 +593,7 @@ function OrganizerJudgesEvent({ eventId }) {
                     );
                   })}
                   {filteredJudges.length === 0 && (
-                    <tr><td className="judges-empty-cell" colSpan="7">{judges.length === 0 ? 'No judges added yet. Add a judge to get started.' : 'No judges match the current search.'}</td></tr>
+                    <tr><td className="judges-empty-cell" colSpan="7">{isLoadingJudges ? 'Loading judges…' : judges.length === 0 ? 'No judges added yet. Add a judge to get started.' : 'No judges match the current search.'}</td></tr>
                   )}
                 </tbody>
               </table>
@@ -539,6 +606,8 @@ function OrganizerJudgesEvent({ eventId }) {
         <AssignTeamsModal
           judge={assigningJudge}
           teams={teams}
+          teamsLoading={isLoadingTeams}
+          teamsLoadError={teamsLoadError}
           onClose={() => setAssigningJudge(null)}
           onSave={assignTeams}
         />

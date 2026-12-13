@@ -2,6 +2,13 @@ const mongoose = require('mongoose');
 const Team = require('../models/Team');
 const Event = require('../models/Event');
 const Judge = require('../models/Judge');
+const Evaluation = require('../models/Evaluation');
+const ResultReport = require('../models/ResultReport');
+const ResultReportDelivery = require('../models/ResultReportDelivery');
+const Announcement = require('../models/Announcement');
+const EmailDelivery = require('../models/EmailDelivery');
+
+const MAX_TEAM_MEMBERS = 100;
 
 function isValidObjectId(id) {
   return mongoose.Types.ObjectId.isValid(id);
@@ -53,6 +60,7 @@ function validateTeamPayload(payload = {}) {
   if (!teamName) errors.teamName = 'Enter a team name.';
   if (!['Pending', 'Complete'].includes(status)) errors.status = 'Status must be Pending or Complete.';
   if (members.length === 0) errors.members = 'Add at least one team member.';
+  if (members.length > MAX_TEAM_MEMBERS) errors.members = `A team cannot have more than ${MAX_TEAM_MEMBERS} members.`;
 
   return {
     errors,
@@ -156,12 +164,33 @@ exports.deleteTeam = async (req, res) => {
     if (!isValidObjectId(eventId)) {
       return res.status(400).json({ success: false, error: 'A valid eventId is required.' });
     }
-    const team = await Team.findOneAndDelete({ _id: teamId, eventId }).lean();
-    if (!team) {
+    const session = await mongoose.startSession();
+    let deletedTeam = null;
+    try {
+      await session.withTransaction(async () => {
+        const team = await Team.findOne({ _id: teamId, eventId }).session(session).lean();
+        if (!team) return;
+        await Evaluation.deleteMany({ eventId: team.eventId, teamId: team._id }, { session });
+        await ResultReportDelivery.deleteMany({ event: team.eventId, team: team._id }, { session });
+        await ResultReport.deleteMany({ event: team.eventId, team: team._id }, { session });
+        await EmailDelivery.deleteMany({
+          eventId: team.eventId, category: 'result_report', contextId: String(team._id),
+        }, { session });
+        await Announcement.updateMany(
+          { eventId: team.eventId, recipientIds: String(team._id) },
+          { $pull: { recipientIds: String(team._id) } },
+          { session },
+        );
+        await Judge.updateMany({ eventId: team.eventId }, { $pull: { assignedTeamIds: team._id } }, { session });
+        deletedTeam = await Team.findOneAndDelete({ _id: team._id, eventId: team.eventId }).session(session).lean();
+      });
+    } finally {
+      await session.endSession();
+    }
+    if (!deletedTeam) {
       return res.status(404).json({ success: false, error: 'Team not found for this event.' });
     }
-    await Judge.updateMany({ eventId }, { $pull: { assignedTeamIds: team._id } });
-    return res.status(200).json({ success: true, data: toTeamResponse(team) });
+    return res.status(200).json({ success: true, data: toTeamResponse(deletedTeam) });
   } catch (error) {
     console.error('Failed to delete team:', error);
     return res.status(500).json({ success: false, error: 'Failed to delete the team.' });

@@ -10,6 +10,8 @@ const { validReport, reportIsQualitative, hasNumericEvaluationContent } = requir
 
 const PROMPT_VERSION = 'result-report-v2';
 const EVALUATION_TYPES = new Set(['criteria-based', 'open-holistic', 'remote-async', 'live-demo', 'ranking-voting', 'custom']);
+const MAX_REPORT_EVALUATIONS = 20;
+const MAX_REPORT_LIST_LIMIT = 1000;
 function safeQualitativeText(value) {
   if (typeof value !== 'string') return '';
   return value.split(/(?<=[.!?])\s+/u)
@@ -154,6 +156,25 @@ function objectIdValid(value) {
   return mongoose.Types.ObjectId.isValid(value);
 }
 
+function boundedListOptions(query = {}) {
+  const parsedLimit = Number.parseInt(query.limit, 10);
+  const parsedOffset = Number.parseInt(query.offset, 10);
+  return {
+    limit: Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), MAX_REPORT_LIST_LIMIT) : MAX_REPORT_LIST_LIMIT,
+    offset: Number.isFinite(parsedOffset) ? Math.min(Math.max(parsedOffset, 0), 100000) : 0,
+  };
+}
+
+function configureQuery(query, options = {}) {
+  let configured = query;
+  if (options.select && typeof configured?.select === 'function') configured = configured.select(options.select);
+  if (options.sort && typeof configured?.sort === 'function') configured = configured.sort(options.sort);
+  if (options.skip != null && typeof configured?.skip === 'function') configured = configured.skip(options.skip);
+  if (options.limit != null && typeof configured?.limit === 'function') configured = configured.limit(options.limit);
+  if (options.lean && typeof configured?.lean === 'function') configured = configured.lean();
+  return configured;
+}
+
 function toReportResponse(document) {
   if (!document) return null;
   const value = typeof document.toObject === 'function' ? document.toObject() : document;
@@ -180,16 +201,14 @@ function createResultReportController({
   serviceUrl = process.env.AI_SERVICE_URL || 'http://localhost:8000',
   isValidId = objectIdValid,
 } = {}) {
-  async function loadVerifiedTeamResult(eventId, teamId) {
-    if (!isValidId(eventId) || !isValidId(teamId)) return { error: 'A valid eventId and teamId are required.', status: 400 };
-    const event = await EventModel.findById(eventId).lean();
+  async function loadVerifiedTeamResults(eventId, teamIds, existingEvent = null) {
+    const event = existingEvent || await EventModel.findById(eventId).lean();
     if (!event) return { error: 'Event not found.', status: 404 };
-    const team = await TeamModel.findOne({ _id: teamId, eventId }).lean();
-    if (!team) return { error: 'Team not found for this event.', status: 404 };
-
-    const [judges, evaluationRows, config] = await Promise.all([
+    const uniqueTeamIds = [...new Set(teamIds.map(String))];
+    const [teams, judges, evaluationRows, config] = await Promise.all([
+      TeamModel.find({ eventId, _id: { $in: uniqueTeamIds } }).lean(),
       JudgeModel.find({ eventId }).lean(),
-      EvaluationModel.find({ eventId, teamId }).lean(),
+      EvaluationModel.find({ eventId, teamId: { $in: uniqueTeamIds } }).lean(),
       ConfigModel.findOne({ eventId: String(eventId) }).lean(),
     ]);
     const evaluations = evaluationRows.map((evaluation) => ({
@@ -199,24 +218,49 @@ function createResultReportController({
       flags: evaluation.flags instanceof Map ? Object.fromEntries(evaluation.flags) : evaluation.flags,
     }));
     const { buildEventResults } = await import('../../shared/resultsUtils.mjs');
-    const result = buildEventResults({ eventId, teams: [team], judges, evaluations, config });
-    const teamResult = result.teams[0];
-    if (!teamResult || teamResult.status !== 'Completed' || teamResult.assignedCount < 1
-        || teamResult.submittedCount !== teamResult.assignedCount) {
-      return { error: 'A report requires completed evaluations from every assigned judge.', status: 409 };
-    }
-
-    return {
-      event,
-      team,
-      verifiedResult: buildReportEvidence({ event, team, config, judgeRows: teamResult.judgeRows }),
-    };
+    const result = buildEventResults({ eventId, teams, judges, evaluations, config });
+    const teamById = new Map(teams.map((team) => [String(team._id), team]));
+    const resultByTeamId = new Map(result.teams.map((teamResult) => [String(teamResult.team._id), teamResult]));
+    const byTeamId = new Map();
+    uniqueTeamIds.forEach((teamId) => {
+      const team = teamById.get(teamId);
+      if (!team) {
+        byTeamId.set(teamId, { error: 'Team not found for this event.', status: 404 });
+        return;
+      }
+      const teamResult = resultByTeamId.get(teamId);
+      if (!teamResult || teamResult.status !== 'Completed' || teamResult.assignedCount < 1
+          || teamResult.submittedCount !== teamResult.assignedCount) {
+        byTeamId.set(teamId, { error: 'A report requires completed evaluations from every assigned judge.', status: 409 });
+        return;
+      }
+      if (teamResult.judgeRows.length > MAX_REPORT_EVALUATIONS) {
+        byTeamId.set(teamId, {
+          error: `AI reports support up to ${MAX_REPORT_EVALUATIONS} judge evaluations per team.`,
+          status: 413,
+        });
+        return;
+      }
+      byTeamId.set(teamId, {
+        event,
+        team,
+        verifiedResult: buildReportEvidence({ event, team, config, judgeRows: teamResult.judgeRows }),
+      });
+    });
+    return { event, byTeamId };
   }
 
-  async function reportWithFreshness(report, eventId, teamId) {
+  async function loadVerifiedTeamResult(eventId, teamId) {
+    if (!isValidId(eventId) || !isValidId(teamId)) return { error: 'A valid eventId and teamId are required.', status: 400 };
+    const loaded = await loadVerifiedTeamResults(eventId, [teamId]);
+    if (loaded.error) return loaded;
+    return loaded.byTeamId.get(String(teamId)) || { error: 'Team not found for this event.', status: 404 };
+  }
+
+  async function reportWithFreshness(report, eventId, teamId, preloadedResult = null) {
     const value = toReportResponse(report);
     try {
-      const loaded = await loadVerifiedTeamResult(eventId, teamId);
+      const loaded = preloadedResult || await loadVerifiedTeamResult(eventId, teamId);
       value.isCurrent = !loaded.error && Boolean(report.evidenceHash)
         && report.evidenceHash === evidenceFingerprint(loaded.verifiedResult);
     } catch {
@@ -299,7 +343,7 @@ function createResultReportController({
     try {
       const { eventId, teamId } = req.params;
       if (!isValidId(eventId) || !isValidId(teamId)) return res.status(400).json({ success: false, error: 'A valid eventId and teamId are required.' });
-      const event = await EventModel.findById(eventId).select('_id').lean();
+      const event = await EventModel.findById(eventId).select('_id name type').lean();
       if (!event) return res.status(404).json({ success: false, error: 'Event not found.' });
       const team = await TeamModel.findOne({ _id: teamId, eventId }).select('_id').lean();
       if (!team) return res.status(404).json({ success: false, error: 'Team not found for this event.' });
@@ -316,10 +360,30 @@ function createResultReportController({
     try {
       const { eventId } = req.params;
       if (!isValidId(eventId)) return res.status(400).json({ success: false, error: 'A valid eventId is required.' });
-      const event = await EventModel.findById(eventId).select('_id').lean();
+      const event = await EventModel.findById(eventId).select('_id name type').lean();
       if (!event) return res.status(404).json({ success: false, error: 'Event not found.' });
-      const reports = await ReportModel.find({ event: event._id }).sort({ updatedAt: -1 }).lean();
-      return res.status(200).json({ success: true, data: await Promise.all(reports.map((report) => reportWithFreshness(report, eventId, report.team))) });
+      const { limit, offset } = boundedListOptions(req.query);
+      const page = await configureQuery(ReportModel.find({ event: event._id }), {
+        sort: { updatedAt: -1 },
+        skip: offset,
+        limit: limit + 1,
+        lean: true,
+      });
+      const hasMore = page.length > limit;
+      const reports = hasMore ? page.slice(0, limit) : page;
+      const freshness = reports.length
+        ? await loadVerifiedTeamResults(eventId, reports.map((report) => report.team), event)
+        : { byTeamId: new Map() };
+      return res.status(200).json({
+        success: true,
+        data: await Promise.all(reports.map((report) => reportWithFreshness(
+          report,
+          eventId,
+          report.team,
+          freshness.byTeamId.get(String(report.team)) || { error: 'Team not found for this event.' },
+        ))),
+        pagination: { limit, offset, hasMore },
+      });
     } catch (error) {
       console.error('Failed to list result reports:', error.message);
       return res.status(500).json({ success: false, error: 'Failed to retrieve result reports.' });
@@ -330,4 +394,4 @@ function createResultReportController({
 }
 
 const controller = createResultReportController();
-module.exports = { ...controller, createResultReportController, validReport, reportIsQualitative, buildReportEvidence, safeQualitativeText, evidenceFingerprint };
+module.exports = { ...controller, createResultReportController, validReport, reportIsQualitative, buildReportEvidence, safeQualitativeText, evidenceFingerprint, boundedListOptions, configureQuery };

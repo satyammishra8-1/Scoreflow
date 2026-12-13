@@ -20,6 +20,26 @@ const FIELD_TYPES = [
 const idFor = () =>
   `field_${globalThis.crypto?.randomUUID?.().replaceAll('-', '') || Date.now()}`;
 
+function collectDraftLabels(schema) {
+  const labels = [];
+  function visit(fields) {
+    for (const field of fields || []) {
+      if (typeof field.label === 'string' && field.label.trim()) {
+        labels.push(field.label.trim().slice(0, 150));
+      }
+      if (field.type === 'group') visit(field.children);
+    }
+  }
+
+  for (const section of schema?.sections || []) {
+    if (typeof section.name === 'string' && section.name.trim()) {
+      labels.push(section.name.trim().slice(0, 150));
+    }
+    visit(section.fields);
+  }
+  return labels.slice(0, 120);
+}
+
 function updateFieldTree(fields, id, update) {
   return fields.map((field) =>
     field.id === id
@@ -104,6 +124,7 @@ function FieldEditor({ field, onChange, onRemove, onMove, readOnly }) {
               onChange({
                 ...field,
                 type,
+                required: type === 'group' ? false : field.required,
                 options: ['single_select', 'multi_select'].includes(type)
                   ? field.options || ['Option 1', 'Option 2']
                   : undefined,
@@ -161,16 +182,18 @@ function FieldEditor({ field, onChange, onRemove, onMove, readOnly }) {
           />
         </label>
 
-        <label className="ai-schema-required">
-          <input
-            type="checkbox"
-            checked={Boolean(field.required)}
-            onChange={(event) =>
-              onChange({ ...field, required: event.target.checked })
-            }
-          />
-          Required
-        </label>
+        {field.type !== 'group' && (
+          <label className="ai-schema-required">
+            <input
+              type="checkbox"
+              checked={Boolean(field.required)}
+              onChange={(event) =>
+                onChange({ ...field, required: event.target.checked })
+              }
+            />
+            Required
+          </label>
+        )}
 
         {field.type === 'score' && (
           <>
@@ -338,6 +361,7 @@ export default function EvaluationAiBuilder({
 }) {
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState('');
+  const [requireEvidenceQuestions, setRequireEvidenceQuestions] = useState(false);
   const [schema, setSchema] = useState(null);
   const [baseSchema, setBaseSchema] = useState(null);
   const [weightsRebalanced, setWeightsRebalanced] = useState(false);
@@ -402,7 +426,11 @@ export default function EvaluationAiBuilder({
     try {
       const response = await API.post(
         `/events/${encodeURIComponent(eventId)}/evaluation/ai-generate`,
-        { prompt: prompt.trim() }
+        {
+          prompt: prompt.trim(),
+          draftLabels: collectDraftLabels(schema || baseSchema),
+          requireEvidenceQuestions,
+        }
       );
 
       if (!response.data?.success || !response.data.data?.schema) {
@@ -504,6 +532,7 @@ export default function EvaluationAiBuilder({
     setOpen(true);
     setSchema(value || null);
     setBaseSchema(value || null);
+    setRequireEvidenceQuestions(false);
     setWeightsRebalanced(false);
     setIsEditing(false);
     setPrompt(value ? `Add new evaluation criteria to ${value.title}.` : '');
@@ -610,17 +639,28 @@ export default function EvaluationAiBuilder({
 
             {!schema && (
               <>
-                <label className="ai-builder-prompt">
-                  Describe how judges should evaluate this event
-
+                <div className="ai-builder-prompt">
+                  <label htmlFor="ai-builder-new-prompt">
+                    Describe how judges should evaluate this event
+                  </label>
                   <textarea
+                    id="ai-builder-new-prompt"
                     rows={5}
                     maxLength={5000}
                     value={prompt}
                     onChange={(event) => setPrompt(event.target.value)}
                     placeholder="Create a detailed evaluation focusing on innovation, technical implementation, practical impact and presentation. Include sub-criteria and required judge questions."
                   />
-                </label>
+                  <label className="ai-schema-required">
+                    <input
+                      type="checkbox"
+                      checked={requireEvidenceQuestions}
+                      disabled={isGenerating || isApplying}
+                      onChange={(event) => setRequireEvidenceQuestions(event.target.checked)}
+                    />
+                    Require one matching evidence question for each score field
+                  </label>
+                </div>
 
                 <div className="ai-builder-dialog-actions">
                   <button
@@ -652,17 +692,28 @@ export default function EvaluationAiBuilder({
                   </div>
                 </div>
 
-                <label className="ai-builder-prompt">
-                  Regeneration instructions
-
+                <div className="ai-builder-prompt">
+                  <label htmlFor="ai-builder-regeneration-prompt">
+                    Regeneration instructions
+                  </label>
                   <textarea
+                    id="ai-builder-regeneration-prompt"
                     rows={3}
                     maxLength={5000}
                     value={prompt}
                     onChange={(event) => setPrompt(event.target.value)}
                     placeholder="Describe what you want to change."
                   />
-                </label>
+                  <label className="ai-schema-required">
+                    <input
+                      type="checkbox"
+                      checked={requireEvidenceQuestions}
+                      disabled={isGenerating || isApplying}
+                      onChange={(event) => setRequireEvidenceQuestions(event.target.checked)}
+                    />
+                    Require one matching evidence question for each score field
+                  </label>
+                </div>
 
                 <div className="ai-schema-preview-card">
                   {retainedCriteria.length > 0 && (

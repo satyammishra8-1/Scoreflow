@@ -2,6 +2,11 @@ const mongoose = require('mongoose');
 const Judge = require('../models/Judge');
 const Event = require('../models/Event');
 const Team = require('../models/Team');
+const Evaluation = require('../models/Evaluation');
+const ResultReport = require('../models/ResultReport');
+const ResultReportDelivery = require('../models/ResultReportDelivery');
+const Announcement = require('../models/Announcement');
+const EmailDelivery = require('../models/EmailDelivery');
 const { hashInvitationToken, issueJudgeInvitation } = require('../services/invitationService');
 const { createAuthController } = require('./authController');
 const invitationAuthController = createAuthController();
@@ -261,20 +266,32 @@ exports.updateJudge = async (req, res) => {
       return res.status(400).json({ success: false, error: teamsCheck.error });
     }
 
+    const emailChanged = String(existing.email || '').trim().toLowerCase() !== normalized.email;
+    const acceptedEmailChanged = emailChanged && existing.invitationStatus === 'accepted';
     const update = {
-      name: normalized.name,
-      email: normalized.email,
-      status: normalized.status,
+      $set: {
+        name: normalized.name,
+        email: normalized.email,
+        status: normalized.status,
+      },
     };
     if (Array.isArray(payload.assignedTeamIds) || Array.isArray(payload.teamIds)) {
-      update.assignedTeamIds = normalized.assignedTeamIds;
+      update.$set.assignedTeamIds = normalized.assignedTeamIds;
+    }
+    if (acceptedEmailChanged) {
+      update.$set.invitationStatus = 'pending';
+      update.$inc = { tokenVersion: 1 };
+      update.$unset = { invitationAcceptedAt: 1, invitationTokenHash: 1, invitationExpiresAt: 1 };
     }
     const judge = await Judge.findByIdAndUpdate(judgeId, update, {
       returnDocument: 'after',
       runValidators: true,
     }).lean();
+    if (acceptedEmailChanged) {
+      await invitationAuthController.revokeJudgeSessions(judgeId);
+    }
     let invitation;
-    if (existing.email !== normalized.email && existing.invitationStatus !== 'accepted') {
+    if (emailChanged) {
       const event = await Event.findById(eventId).lean();
       try {
         invitation = await issueJudgeInvitation(judge, event);
@@ -508,15 +525,41 @@ exports.deleteJudge = async (req, res) => {
       return res.status(400).json({ success: false, error: 'A valid judgeId is required.' });
     }
     if (!isValidObjectId(eventId)) return res.status(400).json({ success: false, error: 'A valid eventId is required.' });
-    const judge = await Judge.findOneAndDelete({ _id: judgeId, eventId }).lean();
-    if (!judge) {
+    const session = await mongoose.startSession();
+    let deletedJudge = null;
+    try {
+      await session.withTransaction(async () => {
+        const judge = await Judge.findOne({ _id: judgeId, eventId }).session(session).lean();
+        if (!judge) return;
+        await Evaluation.deleteMany({ eventId: judge.eventId, judgeId: judge._id }, { session });
+        await ResultReportDelivery.deleteMany({ event: judge.eventId }, { session });
+        await ResultReport.deleteMany({ event: judge.eventId }, { session });
+        await EmailDelivery.deleteMany({
+          eventId: judge.eventId,
+          $or: [
+            { category: 'judge_invitation', contextId: String(judge._id) },
+            { category: 'result_report' },
+          ],
+        }, { session });
+        await Announcement.updateMany(
+          { eventId: judge.eventId, recipientIds: String(judge._id) },
+          { $pull: { recipientIds: String(judge._id) } },
+          { session },
+        );
+        await Team.updateMany(
+          { eventId: judge.eventId },
+          { $pull: { judges: { $in: [String(judge._id), judge.name] } } },
+          { session },
+        );
+        deletedJudge = await Judge.findOneAndDelete({ _id: judge._id, eventId: judge.eventId }).session(session).lean();
+      });
+    } finally {
+      await session.endSession();
+    }
+    if (!deletedJudge) {
       return res.status(404).json({ success: false, error: 'Judge not found.' });
     }
-    await Team.updateMany(
-      { eventId: judge.eventId },
-      { $pull: { judges: { $in: [String(judge._id), judge.name] } } },
-    );
-    return res.status(200).json({ success: true, data: toJudgeResponse(judge) });
+    return res.status(200).json({ success: true, data: toJudgeResponse(deletedJudge) });
   } catch (error) {
     console.error('Failed to delete judge:', error);
     return res.status(500).json({ success: false, error: 'Failed to delete the judge.' });

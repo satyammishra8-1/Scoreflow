@@ -45,14 +45,16 @@ function OrganizerDashboard() {
         const validEvents = list.filter((event) => eventIdOf(event) && typeof event.name === 'string' && event.name.trim());
         const counts = await Promise.all(validEvents.map(async (event) => {
           const id = eventIdOf(event);
-          const [teams, judges] = await Promise.allSettled([
-            API.get(`/events/${encodeURIComponent(id)}/teams`),
-            API.get(`/events/${encodeURIComponent(id)}/judges`),
+          const result = await Promise.allSettled([
+            API.get(`/events/${encodeURIComponent(id)}/analytics`),
           ]);
-          const count = (result) => result.status === 'fulfilled' && Array.isArray(result.value.data?.data)
-            ? result.value.data.data.filter((item) => String(item.eventId) === id).length
+          const analytics = result[0].status === 'fulfilled' && result[0].value.data?.success
+            ? result[0].value.data.data
             : null;
-          return { teams: count(teams), judges: count(judges) };
+          return {
+            teams: Number.isFinite(analytics?.totalTeams) ? analytics.totalTeams : null,
+            judges: Number.isFinite(analytics?.totalJudges) ? analytics.totalJudges : null,
+          };
         }));
         if (cancelled) return;
         setEvents(validEvents.map((event) => ({ ...event, id: eventIdOf(event) })));

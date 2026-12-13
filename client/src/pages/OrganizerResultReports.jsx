@@ -28,6 +28,8 @@ function OrganizerResultReports() {
   const [selectedTeamIds, setSelectedTeamIds] = useState([]);
   const [deliveryStatuses, setDeliveryStatuses] = useState({});
   const [actionError, setActionError] = useState('');
+  const [actionNotice, setActionNotice] = useState('');
+  const [refreshingStatuses, setRefreshingStatuses] = useState(false);
   const [generationErrors, setGenerationErrors] = useState({});
   const requestEventId = useRef(eventId);
   const selectedTeamContext = useRef(selectedTeamId);
@@ -71,6 +73,8 @@ function OrganizerResultReports() {
         setSendingTeamIds([]);
         setGenerationErrors({});
         setActionError('');
+        setActionNotice('');
+        setRefreshingStatuses(false);
         setDeliveryStatuses(responses[6].data?.data || {});
         setData({ event, ...result });
         setLoadedEventId(eventId);
@@ -86,6 +90,27 @@ function OrganizerResultReports() {
   }, [eventId]);
 
   const activeRow = useMemo(() => data?.teams.find((row) => idOf(row.team) === selectedTeamId), [selectedTeamId, data]);
+
+  async function refreshDeliveryStatuses() {
+    const eventAtStart = eventId;
+    setRefreshingStatuses(true);
+    setActionError('');
+    setActionNotice('');
+    try {
+      const response = await API.get(`/events/${encodeURIComponent(eventId)}/result-reports/delivery-status`);
+      if (!response.data?.success || !response.data?.data || typeof response.data.data !== 'object' || Array.isArray(response.data.data)) {
+        throw new Error(response.data?.error || 'The delivery status service returned an invalid response.');
+      }
+      if (requestEventId.current !== eventAtStart) return;
+      setDeliveryStatuses((current) => ({ ...current, ...response.data.data }));
+      setActionNotice('Delivery statuses refreshed.');
+    } catch (requestError) {
+      if (requestEventId.current !== eventAtStart) return;
+      setActionError(requestError.response?.data?.error || requestError.message || 'Unable to refresh delivery statuses.');
+    } finally {
+      if (requestEventId.current === eventAtStart) setRefreshingStatuses(false);
+    }
+  }
 
   async function generate() {
     const teamId = selectedTeamId;
@@ -120,6 +145,7 @@ function OrganizerResultReports() {
     const eventAtStart = eventId;
     setSendingTeamIds((current) => [...new Set([...current, teamId])]);
     if (selectedTeamContext.current === teamId) setActionError('');
+    setActionNotice('');
     setDeliveryStatuses((current) => ({ ...current, [teamId]: { ...current[teamId], status: 'Sending' } }));
     try {
       const response = await API.post(`/events/${encodeURIComponent(eventId)}/result-reports/${encodeURIComponent(teamId)}/send`, { requestId: newRequestId() });
@@ -142,28 +168,48 @@ function OrganizerResultReports() {
     const eventAtStart = eventId;
     setBulkSending(true);
     setActionError('');
+    setActionNotice('');
     setDeliveryStatuses((current) => Object.fromEntries([
       ...Object.entries(current),
       ...selected.map((teamId) => [teamId, { ...current[teamId], status: 'Sending' }]),
     ]));
     try {
       const response = await API.post(`/events/${encodeURIComponent(eventId)}/result-reports/send`, { teamIds: selected, requestId: newRequestId() });
-      if (!response.data?.success || !Array.isArray(response.data?.data)) throw new Error(response.data?.error || 'Bulk report delivery failed.');
+      const results = Array.isArray(response.data?.data) ? response.data.data : [];
+      const isSending = (status) => String(status || '').toLowerCase() === 'sending';
+      const acceptedForProcessing = response.status === 202 || results.some((result) => isSending(result.status));
+      if ((!response.data?.success && !acceptedForProcessing) || (!Array.isArray(response.data?.data) && !acceptedForProcessing)) {
+        throw new Error(response.data?.error || 'Bulk report delivery failed.');
+      }
       if (requestEventId.current !== eventAtStart) return;
       setDeliveryStatuses((current) => {
         const next = { ...current };
-        response.data.data.forEach((result) => {
-          if (result.data) next[result.teamId] = result.data;
-          else next[result.teamId] = { ...next[result.teamId], status: result.status || 'Failed', error: result.error };
+        results.forEach((result) => {
+          if (result.data) next[result.teamId] = { ...result.data, ...(isSending(result.data.status) && { status: 'Sending' }) };
+          else next[result.teamId] = { ...next[result.teamId], status: isSending(result.status) ? 'Sending' : result.status || 'Failed', error: result.error };
         });
+        if (response.status === 202) {
+          const resultTeamIds = new Set(results.map((result) => String(result.teamId)));
+          selected.filter((teamId) => !resultTeamIds.has(String(teamId))).forEach((teamId) => {
+            next[teamId] = { ...next[teamId], status: 'Sending' };
+          });
+        } else if (acceptedForProcessing && results.length === 0) {
+          selected.forEach((teamId) => { next[teamId] = { ...next[teamId], status: 'Sending' }; });
+        }
         return next;
       });
-      const failures = response.data.data.filter((result) => ['Failed', 'Bounced', 'Partially Bounced'].includes(result.status)).length;
-      const pending = response.data.data.filter((result) => ['Accepted', 'Partially Accepted', 'Unknown'].includes(result.status)).length;
-      if ((failures || pending) && selectedTeamContext.current === selectedTeamAtStart) setActionError(`${failures} selected team${failures === 1 ? '' : 's'} had a delivery failure; ${pending} have acceptance or delivery still unconfirmed. Review each team’s status.`);
+      const failures = results.filter((result) => ['Failed', 'Bounced', 'Partially Bounced'].includes(result.status)).length;
+      const pending = results.filter((result) => ['Accepted', 'Partially Accepted', 'Unknown', 'Deferred'].includes(result.status)).length;
+      const sending = acceptedForProcessing && results.length === 0
+        ? selected.length
+        : results.filter((result) => isSending(result.status)).length;
+      if (failures && selectedTeamContext.current === selectedTeamAtStart) setActionError(`${failures} selected team${failures === 1 ? '' : 's'} had a delivery failure. Review each team’s status.`);
+      else if (pending && selectedTeamContext.current === selectedTeamAtStart) setActionError(`${pending} selected team${pending === 1 ? ' has' : 's have'} acceptance or delivery still unconfirmed. Review each team’s status.`);
+      if (sending && selectedTeamContext.current === selectedTeamAtStart) setActionNotice(`${sending} report${sending === 1 ? ' is' : 's are'} still sending. Refresh delivery status to check progress.`);
       setSelectedTeamIds([]);
     } catch (requestError) {
       if (requestEventId.current !== eventAtStart) return;
+      setActionNotice('');
       setDeliveryStatuses((current) => Object.fromEntries([
         ...Object.entries(current),
         ...selected.map((teamId) => [teamId, { ...current[teamId], status: 'Failed' }]),
@@ -196,8 +242,12 @@ function OrganizerResultReports() {
           : loadedEventId !== eventId ? <section className="rr-state"><h2>Loading verified results…</h2></section>
           : data && <>
             {actionError && <p className="rr-action-error" role="alert">{actionError}</p>}
+            {actionNotice && <p role="status">{actionNotice}</p>}
             <div className="rr-bulk-actions">
               <span>{selectedTeamIds.length} eligible team{selectedTeamIds.length === 1 ? '' : 's'} selected</span>
+                <button type="button" className="rr-secondary-button" disabled={refreshingStatuses || bulkSending} onClick={refreshDeliveryStatuses}>
+                  {refreshingStatuses ? 'Refreshing statuses…' : 'Refresh delivery status'}
+                </button>
               <button type="button" className="rr-primary-button" disabled={!selectedTeamIds.length || bulkSending} onClick={sendSelected}>
                 {bulkSending ? 'Sending selected reports…' : 'Send to Selected Teams'}
               </button>

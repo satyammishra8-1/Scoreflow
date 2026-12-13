@@ -4,6 +4,10 @@ const Team = require('../models/Team');
 const Judge = require('../models/Judge');
 const EvaluationConfiguration = require('../models/EvaluationConfiguration');
 const Evaluation = require('../models/Evaluation');
+const Announcement = require('../models/Announcement');
+const ResultReport = require('../models/ResultReport');
+const ResultReportDelivery = require('../models/ResultReportDelivery');
+const EmailDelivery = require('../models/EmailDelivery');
 
 function isValidObjectId(id) {
   return mongoose.Types.ObjectId.isValid(id);
@@ -164,6 +168,10 @@ exports.deleteEvent = async (req, res) => {
         await Judge.deleteMany({ eventId: scopedEventId }, { session });
         await EvaluationConfiguration.deleteMany({ eventId: String(scopedEventId) }, { session });
         await Evaluation.deleteMany({ eventId: scopedEventId }, { session });
+        await ResultReport.deleteMany({ event: scopedEventId }, { session });
+        await ResultReportDelivery.deleteMany({ event: scopedEventId }, { session });
+        await Announcement.deleteMany({ eventId: scopedEventId }, { session });
+        await EmailDelivery.deleteMany({ eventId: scopedEventId }, { session });
 
         deletedEvent = await Event.findOneAndDelete({ _id: scopedEventId, ownerId: req.auth.sub }).session(session).select('_id').lean();
       });

@@ -3,6 +3,19 @@ const EmailDelivery = require('../models/EmailDelivery');
 const { normalizeProviderEvent } = require('../services/emailService');
 
 const EVENT_TIME_FIELDS = ['ts_event', 'ts_epoch', 'ts'];
+const PROVIDER_EVENT_PREDECESSORS = {
+  accepted: ['sending', 'unknown', 'accepted'],
+  sent: ['sending', 'unknown', 'accepted', 'deferred', 'soft_bounced', 'sent'],
+  delivered: ['sending', 'unknown', 'accepted', 'sent', 'deferred', 'soft_bounced', 'delivered'],
+  deferred: ['sending', 'unknown', 'accepted', 'sent', 'deferred'],
+  soft_bounced: ['sending', 'unknown', 'accepted', 'sent', 'deferred', 'soft_bounced'],
+  hard_bounced: ['sending', 'unknown', 'accepted', 'sent', 'deferred', 'soft_bounced', 'hard_bounced'],
+  blocked: ['sending', 'unknown', 'accepted', 'sent', 'deferred', 'soft_bounced', 'blocked'],
+  spam: ['sending', 'unknown', 'accepted', 'sent', 'deferred', 'soft_bounced', 'spam'],
+  invalid: ['sending', 'unknown', 'accepted', 'sent', 'deferred', 'soft_bounced', 'invalid'],
+  unsubscribed: ['sending', 'unknown', 'accepted', 'sent', 'deferred', 'soft_bounced', 'unsubscribed'],
+  failed: ['sending', 'unknown', 'accepted', 'sent', 'deferred', 'soft_bounced', 'failed'],
+};
 
 function eventTimestamp(payload) {
   for (const key of EVENT_TIME_FIELDS) {
@@ -54,12 +67,15 @@ function createEmailDeliveryController({ DeliveryModel = EmailDelivery, config =
         $and: [{ $or: [
           ...(providerMessageId ? [{ providerMessageId }] : []),
           ...(trackingIds.length ? [{ trackingId: { $in: trackingIds } }] : []),
-        ] }, { $or: [
-          { providerEventId: '' },
-          { providerEventId: null },
-          { lastEventAt: null },
-          { lastEventAt: { $lte: eventAt } },
-        ] }],
+        ] }, {
+          status: { $in: PROVIDER_EVENT_PREDECESSORS[mapped.status] || [] },
+          $or: [
+            { providerEvent: { $exists: false } },
+            { providerEvent: '' },
+            { lastEventAt: null },
+            { lastEventAt: { $lte: eventAt } },
+          ],
+        }],
       };
       const update = { $set: {
         status: mapped.status,
@@ -81,6 +97,10 @@ function createEmailDeliveryController({ DeliveryModel = EmailDelivery, config =
     const { eventId } = req.params;
     if (!mongoose.Types.ObjectId.isValid(eventId)) return res.status(400).json({ success: false, error: 'A valid eventId is required.' });
     try {
+      await DeliveryModel.updateMany(
+        { eventId, status: 'sending', createdAt: { $lt: new Date(Date.now() - 15 * 60 * 1000) } },
+        { $set: { status: 'unknown', reason: 'The email outcome could not be confirmed before the delivery record timed out.' } },
+      );
       const records = await DeliveryModel.find({ eventId }).select('+recipientEmail').sort({ createdAt: -1 }).limit(500).lean();
       return res.status(200).json({ success: true, data: records.map((row) => ({
         category: row.category, recipientEmail: row.recipientEmail, subject: row.subject,
@@ -96,4 +116,4 @@ function createEmailDeliveryController({ DeliveryModel = EmailDelivery, config =
   return { receiveBrevoEvent, listByEvent };
 }
 
-module.exports = { ...createEmailDeliveryController(), createEmailDeliveryController, eventTimestamp, getTrackingIds };
+module.exports = { ...createEmailDeliveryController(), createEmailDeliveryController, eventTimestamp, getTrackingIds, PROVIDER_EVENT_PREDECESSORS };

@@ -58,6 +58,13 @@ function createAuthController({ OrganizerModel = OrganizerAccount, JudgeModel = 
     return issueSession(judge, 'judge', judge.email, String(judge.eventId), res, crypto.randomUUID(), 'invitation');
   }
 
+  async function revokeJudgeSessions(judgeId) {
+    return RefreshModel.updateMany(
+      { userId: judgeId, role: 'judge', revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
+  }
+
   async function organizerRegister(req, res) {
     try {
       if (!authConfigurationReady()) return res.status(503).json({ success: false, error: 'Authentication is not configured.' });
@@ -162,7 +169,7 @@ function createAuthController({ OrganizerModel = OrganizerAccount, JudgeModel = 
     } });
   }
 
-  return { organizerRegister, organizerLogin, organizerMe, issueJudgeInvitationSession, refresh, logout, judgeEventProfile };
+  return { organizerRegister, organizerLogin, organizerMe, issueJudgeInvitationSession, revokeJudgeSessions, refresh, logout, judgeEventProfile };
 }
 
 module.exports = { ...createAuthController(), createAuthController, refreshTokenFromRequest, refreshCookie, authConfigurationReady, hashRefreshToken };

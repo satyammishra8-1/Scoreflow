@@ -6,6 +6,10 @@ const Team = require('../models/Team');
 const Judge = require('../models/Judge');
 const EvaluationConfiguration = require('../models/EvaluationConfiguration');
 const Evaluation = require('../models/Evaluation');
+const Announcement = require('../models/Announcement');
+const ResultReport = require('../models/ResultReport');
+const ResultReportDelivery = require('../models/ResultReportDelivery');
+const EmailDelivery = require('../models/EmailDelivery');
 const { deleteEvent } = require('../controllers/eventController');
 
 function response() {
@@ -21,7 +25,7 @@ function query(value, sessionCapture) {
 }
 
 test('event cascade deletion runs inside one Mongo transaction', async (t) => {
-  const models = [Event, Team, Judge, EvaluationConfiguration, Evaluation];
+  const models = [Event, Team, Judge, EvaluationConfiguration, Evaluation, Announcement, ResultReport, ResultReportDelivery, EmailDelivery];
   const names = ['findOne', 'findOneAndDelete', 'deleteMany'];
   const originals = models.map((model) => names.map((name) => model[name]));
   const originalStartSession = mongoose.startSession;
@@ -37,14 +41,14 @@ test('event cascade deletion runs inside one Mongo transaction', async (t) => {
   Event.findOne = () => query({ _id: 'event-1' }, (seen) => assert.equal(seen, session));
   Event.findOneAndDelete = () => query({ _id: 'event-1' }, (seen) => assert.equal(seen, session));
   const deletes = [];
-  for (const model of [Team, Judge, EvaluationConfiguration, Evaluation]) {
+  for (const model of [Team, Judge, EvaluationConfiguration, Evaluation, Announcement, ResultReport, ResultReportDelivery, EmailDelivery]) {
     model.deleteMany = async (_filter, options) => { deletes.push(options.session); return { deletedCount: 1 }; };
   }
 
   const res = response();
   await deleteEvent({ params: { eventId: '64b000000000000000000001' }, auth: { sub: 'owner-1' } }, res);
   assert.equal(res.statusCode, 200);
-  assert.equal(deletes.length, 4);
+  assert.equal(deletes.length, 8);
   assert.ok(deletes.every((seen) => seen === session));
 });
 

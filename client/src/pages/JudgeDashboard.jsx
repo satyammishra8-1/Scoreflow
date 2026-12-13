@@ -54,18 +54,10 @@ function JudgeDashboard() {
 
     async function loadDashboard() {
       try {
-        const [
-          eventResponse,
-          judgeResponse,
-          teamsResponse,
-          configResponse,
-          evaluationsResponse,
-        ] = await Promise.all([
+        const [eventResponse, judgeResponse, configResponse] = await Promise.all([
           API.get(`/events/${encodeURIComponent(eventId)}`),
           API.get(`/auth/judge/events/${encodeURIComponent(eventId)}`),
-          API.get(`/events/${encodeURIComponent(eventId)}/teams`),
           API.get(`/events/${encodeURIComponent(eventId)}/evaluation-config`),
-          API.get(`/events/${encodeURIComponent(eventId)}/evaluations`),
         ]);
 
         if (cancelled) return;
@@ -99,16 +91,26 @@ function JudgeDashboard() {
         const assignedIds = new Set(
           (currentJudge.assignedTeamIds || []).map(String)
         );
-
-        const assignedTeams = (
-          Array.isArray(teamsResponse.data?.data)
-            ? teamsResponse.data.data
-            : []
-        ).filter(
-          (team) =>
-            String(team.eventId) === String(eventId) &&
-            assignedIds.has(getId(team))
-        );
+        let assignedTeams = [];
+        let judgeEvaluations = [];
+        if (assignedIds.size > 0) {
+          const [teamsResponse, evaluationsResponse] = await Promise.all([
+            API.get(`/events/${encodeURIComponent(eventId)}/teams`),
+            API.get(`/events/${encodeURIComponent(eventId)}/evaluations`),
+          ]);
+          assignedTeams = (
+            Array.isArray(teamsResponse.data?.data)
+              ? teamsResponse.data.data
+              : []
+          ).filter(
+            (team) =>
+              String(team.eventId) === String(eventId) &&
+              assignedIds.has(getId(team))
+          );
+          judgeEvaluations = Array.isArray(evaluationsResponse.data?.data)
+            ? evaluationsResponse.data.data
+            : [];
+        }
 
         setEvent(currentEvent);
         setJudge(currentJudge);
@@ -117,11 +119,7 @@ function JudgeDashboard() {
           'Not configured'
         );
         setTeams(assignedTeams);
-        setEvaluations(
-          Array.isArray(evaluationsResponse.data?.data)
-            ? evaluationsResponse.data.data
-            : []
-        );
+        setEvaluations(judgeEvaluations);
       } catch (requestError) {
         if (!cancelled) {
           setError(
@@ -144,19 +142,20 @@ function JudgeDashboard() {
   const teamEvaluationMap = useMemo(() => {
     const map = new Map();
 
-    teams.forEach((team) => {
-      const teamId = getId(team);
-
-      const evaluation = evaluations.find(
-        (item) =>
-          String(item.eventId) === String(eventId) &&
-          String(item.judgeId) === String(judgeId) &&
-          String(item.teamId) === teamId
-      );
-
-      map.set(teamId, evaluation);
+    evaluations.forEach((evaluation) => {
+      if (
+        String(evaluation.eventId) === String(eventId) &&
+        String(evaluation.judgeId) === String(judgeId)
+      ) {
+        const teamId = String(evaluation.teamId);
+        if (!map.has(teamId)) map.set(teamId, evaluation);
+      }
     });
 
+    teams.forEach((team) => {
+      const teamId = getId(team);
+      if (!map.has(teamId)) map.set(teamId, undefined);
+    });
     return map;
   }, [teams, evaluations, eventId, judgeId]);
 
