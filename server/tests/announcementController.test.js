@@ -30,6 +30,8 @@ Event.findById = (id) => ({
 });
 function queryRows(rows, query) {
   return {
+    select() { return this; },
+    limit() { return this; },
     lean: async () => rows.filter((item) => String(item.eventId) === String(query.eventId)
       && (!query._id || query._id.$in.map(String).includes(String(item._id)))),
   };
@@ -53,8 +55,26 @@ Announcement.findOneAndUpdate = (query, update) => ({ lean: async () => {
 Announcement.find = (query) => ({
   select() { return this; },
   sort() { return this; },
-  lean: async () => history.filter((item) => String(item.eventId) === String(query.eventId)),
+  skip(value) { this.offset = value; return this; },
+  limit(value) { this.pageSize = value; return this; },
+  lean: async () => {
+    const records = [...saved, ...history].filter((item) => (
+      String(item.eventId) === String(query.eventId)
+      && (!query.status || item.status === query.status)
+      && (!query.createdAt?.$lt || item.createdAt && new Date(item.createdAt) < query.createdAt.$lt)
+    ));
+    const offset = this.offset || 0;
+    return records.slice(offset, this.pageSize == null ? undefined : offset + this.pageSize);
+  },
 });
+Announcement.updateOne = async (query, update) => {
+  const record = [...saved, ...history].find((item) => (
+    String(item._id) === String(query._id)
+    && (!query.status || item.status === query.status)
+  ));
+  if (record) Object.assign(record, update.$set);
+  return { modifiedCount: record ? 1 : 0 };
+};
 EmailDelivery.find = () => ({ sort() { return this; }, lean: async () => [] });
 emailService.sendAnnouncementEmail = async ({ recipientEmail }) => {
   sentEmails.push(recipientEmail);
@@ -72,36 +92,38 @@ function response() {
 async function post(body) {
   const res = response();
   await controller.createAnnouncement({ params: { eventId }, body: { requestId: 'announcement-request-1', ...body } }, res);
+  if (res.statusCode === 202) await new Promise((resolve) => setImmediate(resolve));
   return res;
 }
-function reset() { sentEmails = []; saved = []; forceEmailFailure = false; }
+function reset() { sentEmails = []; saved = []; history = []; forceEmailFailure = false; }
 
 test('announcement controller validates recipient resolution, isolation, delivery, and history', async (t) => {
   await t.test('all judges sends once per unique saved email', async () => {
     reset();
     const res = await post({ audienceType: 'judges', recipientMode: 'all', subject: ' Hello ', message: ' Update ' });
-    assert.equal(res.statusCode, 201);
+    assert.equal(res.statusCode, 202);
     assert.deepEqual(sentEmails, ['judge@example.test']);
-    assert.equal(res.body.data.status, 'accepted');
-    assert.equal(res.body.data.acceptedCount, 1);
+    assert.equal(res.body.data.status, 'sending');
+    assert.equal(saved[0].status, 'accepted');
+    assert.equal(saved[0].acceptedCount, 1);
     assert.equal(res.body.data.recipientCount, 1);
   });
   await t.test('specific judges sends only selected event judges', async () => {
     reset();
     const res = await post({ audienceType: 'judges', recipientMode: 'specific', recipientIds: [judgeOne._id], subject: 'Update', message: 'Hi' });
-    assert.equal(res.statusCode, 201);
+    assert.equal(res.statusCode, 202);
     assert.deepEqual(sentEmails, ['judge@example.test']);
   });
   await t.test('all teams expands members and deduplicates shared email addresses', async () => {
     reset();
     const res = await post({ audienceType: 'teams', recipientMode: 'all', subject: 'Update', message: 'Hi' });
-    assert.equal(res.statusCode, 201);
+    assert.equal(res.statusCode, 202);
     assert.deepEqual(sentEmails.sort(), ['one@example.test', 'shared@example.test', 'two@example.test']);
   });
   await t.test('specific teams expands every selected team member', async () => {
     reset();
     const res = await post({ audienceType: 'teams', recipientMode: 'specific', recipientIds: [teamOne._id], subject: 'Update', message: 'Hi' });
-    assert.equal(res.statusCode, 201);
+    assert.equal(res.statusCode, 202);
     assert.deepEqual(sentEmails.sort(), ['one@example.test', 'shared@example.test']);
   });
   await t.test('cross-event judge IDs are rejected', async () => {
@@ -146,18 +168,19 @@ test('announcement controller validates recipient resolution, isolation, deliver
   await t.test('Brevo failures are recorded honestly', async () => {
     reset(); forceEmailFailure = true;
     const res = await post({ audienceType: 'judges', recipientMode: 'specific', recipientIds: [judgeOne._id], subject: 'Update', message: 'Hi' });
-    assert.equal(res.statusCode, 201);
-    assert.equal(res.body.data.status, 'failed');
-    assert.equal(res.body.data.acceptedCount, 0);
-    assert.equal(res.body.data.failedCount, 1);
-    assert.match(res.body.deliveryMessage, /Mock Brevo rejection/);
+    assert.equal(res.statusCode, 202);
+    assert.equal(res.body.data.status, 'sending');
+    assert.equal(saved[0].status, 'failed');
+    assert.equal(saved[0].acceptedCount, 0);
+    assert.equal(saved[0].failedCount, 1);
+    assert.match(saved[0].deliveryResults[0].reason, /Mock Brevo rejection/);
   });
   await t.test('the same request ID cannot submit a bulk announcement twice', async () => {
     reset();
     const body = { audienceType: 'judges', recipientMode: 'all', subject: 'Update', message: 'Hi' };
     const first = await post(body);
     const replay = await post(body);
-    assert.equal(first.statusCode, 201);
+    assert.equal(first.statusCode, 202);
     assert.equal(replay.statusCode, 200);
     assert.equal(replay.body.replayed, true);
     assert.equal(sentEmails.length, 1);

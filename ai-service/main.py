@@ -18,6 +18,7 @@ from prompts import build_messages, build_evaluation_schema_messages
 load_dotenv()
 
 PROMPT_VERSION = "result-report-v2"
+MAX_REPORT_EVALUATIONS = 20
 logger = logging.getLogger("scoreflow.ai_service")
 NUMERIC_EVALUATION_PATTERN = re.compile(
     r"\d|\b(?:scores?|marks?|weights?|percentages?|rank(?:ed|ing)?|positions?|votes?|averages?|totals?)\b"
@@ -68,7 +69,7 @@ class ReportRequest(StrictModel):
     projectDescription: str = Field(max_length=4000)
     projectMaterials: list[str] = Field(max_length=100)
     evaluationAreas: list[str] = Field(max_length=100)
-    evaluations: list[EvaluationInput] = Field(min_length=1, max_length=20)
+    evaluations: list[EvaluationInput] = Field(min_length=1, max_length=MAX_REPORT_EVALUATIONS)
 
 
 class ReportContentFields(StrictModel):
@@ -211,13 +212,24 @@ class EvaluationSchema(StrictModel):
         return self
 
 
+class EvaluationConfigurationSummary(StrictModel):
+    model: EvaluationType | None = None
+    enabledFeatures: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(default_factory=list, max_length=20)
+    scoreMin: float | None = Field(default=None, ge=0, le=10000)
+    scoreMax: float | None = Field(default=None, gt=0, le=10000)
+    rankCalculation: Literal["total", "average", "points", "composite"] | None = None
+
+
 class EvaluationSchemaRequest(StrictModel):
     prompt: str = Field(min_length=10, max_length=5000)
     eventName: str = Field(min_length=1, max_length=200)
     eventType: str = Field(min_length=1, max_length=100)
     eventDescription: str = Field(default="", max_length=5000)
     evaluationModel: EvaluationType | None = None
-    existingCriteria: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=100)
+    existingCriteria: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=500)
+    draftLabels: list[Annotated[str, Field(min_length=1, max_length=150)]] = Field(default_factory=list, max_length=120)
+    requireEvidenceQuestions: bool = False
+    configurationSummary: EvaluationConfigurationSummary = Field(default_factory=EvaluationConfigurationSummary)
     existingConfiguration: dict[str, object] = Field(default_factory=dict)
 
 
@@ -342,6 +354,7 @@ async def _generate_with_openai(data: ReportRequest) -> tuple[ReportContent, str
     if not api_key:
         raise ProviderConfigurationError("missing_api_key", "OPENAI_API_KEY is not configured")
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+    client = None
     try:
         client = AsyncOpenAI(api_key=api_key, timeout=45.0, max_retries=1)
         response = await client.responses.parse(
@@ -352,6 +365,10 @@ async def _generate_with_openai(data: ReportRequest) -> tuple[ReportContent, str
     except Exception as error:
         _safe_provider_error(error)
         raise ProviderResponseError("provider_error", "The language model request failed") from error
+    finally:
+        close = getattr(client, "close", None)
+        if callable(close):
+            await close()
     if response.output_parsed is None:
         raise ProviderResponseError("malformed_response", "The language model returned no structured report")
     return _sanitize_report_content(response.output_parsed), model
@@ -465,20 +482,26 @@ async def _generate_schema_with_openai(data: EvaluationSchemaRequest, *, repair_
     if not api_key:
         raise ProviderConfigurationError("missing_api_key", "OPENAI_API_KEY is not configured")
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+    client = None
     try:
         client = AsyncOpenAI(api_key=api_key, timeout=45.0, max_retries=1)
         response = await client.responses.parse(
             model=model,
             input=build_evaluation_schema_messages(data.model_dump(), repair_attempt=repair_attempt),
-            text_format=EvaluationSchema,
+            text_format=GeminiEvaluationSchema,
         )
     except Exception as error:
         _safe_provider_error(error, "LLM evaluation schema")
         raise ProviderResponseError("provider_error", "The language model request failed") from error
+    finally:
+        close = getattr(client, "close", None)
+        if callable(close):
+            await close()
     if response.output_parsed is None:
         raise ProviderResponseError("malformed_response", "The language model returned no evaluation schema")
     try:
-        return EvaluationSchema.model_validate(response.output_parsed.model_dump()), model
+        normalized = _normalize_score_weights(response.output_parsed.model_dump())
+        return EvaluationSchema.model_validate(normalized), model
     except ValidationError as error:
         raise ProviderResponseError("malformed_response", "The language model returned an invalid evaluation schema") from error
 
@@ -585,7 +608,13 @@ def _normalize_score_weights(payload: dict[str, object]) -> dict[str, object]:
     for section in payload.get("sections", []):
         collect(section.get("fields", []))
     weights = [field.get("weight") for field in score_fields]
-    if not score_fields or any(not isinstance(weight, (int, float)) or not math.isfinite(weight) or weight < 0 for weight in weights):
+    if not score_fields or any(
+        not isinstance(weight, (int, float))
+        or not math.isfinite(weight)
+        or weight < 0
+        or weight > 100
+        for weight in weights
+    ):
         return payload
     total = sum(weights)
     if total <= 0:
@@ -598,7 +627,7 @@ def _normalize_score_weights(payload: dict[str, object]) -> dict[str, object]:
     return payload
 
 
-def _validate_generated_schema_quality(schema: EvaluationSchema) -> None:
+def _validate_generated_schema_quality(schema: EvaluationSchema, *, require_evidence_questions: bool = False) -> None:
     score_fields: list[EvaluationSchemaField] = []
     question_fields: list[EvaluationSchemaField] = []
 
@@ -616,9 +645,11 @@ def _validate_generated_schema_quality(schema: EvaluationSchema) -> None:
     for score in score_fields:
         if not score.description.strip() or not score.rationale.strip():
             raise ProviderResponseError("malformed_response", "Every score criterion needs specific scoring guidance and rationale")
-        matching_questions = [question for question in question_fields if question.label.casefold().startswith(score.label.casefold())]
-        if len(matching_questions) != 1:
-            raise ProviderResponseError("malformed_response", "Every score criterion needs one clearly matching judge question")
+        if require_evidence_questions:
+            expected_label = f"{score.label} - Evidence".casefold()
+            matching_questions = [question for question in question_fields if question.label.casefold() == expected_label]
+            if len(matching_questions) != 1 or not matching_questions[0].required:
+                raise ProviderResponseError("malformed_response", "Every score criterion needs one required, unambiguously labeled evidence question")
 
 
 async def generate_evaluation_schema(data: EvaluationSchemaRequest) -> tuple[EvaluationSchema, str]:
@@ -632,7 +663,7 @@ async def generate_evaluation_schema(data: EvaluationSchemaRequest) -> tuple[Eva
             else:
                 raise ProviderConfigurationError("invalid_provider", "LLM_PROVIDER must be gemini or openai")
             schema = _remove_existing_schema_criteria(schema, data)
-            _validate_generated_schema_quality(schema)
+            _validate_generated_schema_quality(schema, require_evidence_questions=data.requireEvidenceQuestions)
             return schema, model
         except ProviderResponseError as error:
             if not repair_attempt and error.code == "malformed_response":

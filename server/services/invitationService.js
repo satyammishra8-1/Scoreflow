@@ -32,14 +32,8 @@ async function issueJudgeInvitation(judge, event) {
     { _id: judge._id, eventId: judge.eventId, invitationTokenHash: tokenHash },
     { $unset: { invitationTokenHash: 1, invitationExpiresAt: 1 }, $set: { invitationStatus: 'pending' } },
   );
-  let delivery;
-  try {
-    delivery = await emailService.sendJudgeInvitation({ judge: updatedJudge, event, token });
-  } catch (error) {
-    await clearUndeliveredToken();
-    throw error;
-  }
-  if (!delivery?.accepted) {
+  const delivery = await emailService.sendJudgeInvitation({ judge: updatedJudge, event, token });
+  if (delivery?.accepted === false && ['failed', 'suppressed'].includes(delivery.status)) {
     await clearUndeliveredToken();
   }
   return delivery;

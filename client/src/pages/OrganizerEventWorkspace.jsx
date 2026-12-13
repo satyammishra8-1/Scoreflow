@@ -9,7 +9,7 @@ import './OrganizerEventWorkspace.css';
 function OrganizerEventWorkspace() {
   const { eventId = '' } = useParams();
   const [event, setEvent] = useState(null);
-  const [workspace, setWorkspace] = useState({ teams: null, judges: null, evaluation: null });
+  const [evaluation, setEvaluation] = useState(null);
   const [analytics, setAnalytics] = useState(null);
   const [analyticsError, setAnalyticsError] = useState('');
   const [analyticsAttempt, setAnalyticsAttempt] = useState(0);
@@ -26,10 +26,8 @@ function OrganizerEventWorkspace() {
       setLoading(true);
       setError('');
       try {
-        const [eventResult, teamsResult, judgesResult, configResult] = await Promise.allSettled([
+        const [eventResult, configResult] = await Promise.allSettled([
           API.get(`/events/${encodeURIComponent(eventId)}`),
-          API.get(`/events/${encodeURIComponent(eventId)}/teams`),
-          API.get(`/events/${encodeURIComponent(eventId)}/judges`),
           API.get(`/events/${encodeURIComponent(eventId)}/evaluation-config`),
         ]);
         if (cancelled) return;
@@ -37,13 +35,8 @@ function OrganizerEventWorkspace() {
           throw new Error(eventResult.reason?.response?.data?.error || 'Unable to load this event.');
         }
         const eventData = eventResult.value.data.data;
-        const id = String(eventData.eventId || eventData._id || eventId);
-        const scoped = (result) => result.status === 'fulfilled' && Array.isArray(result.value.data?.data)
-          ? result.value.data.data.filter((item) => String(item.eventId) === id).length
-          : null;
-        const config = configResult.status === 'fulfilled' ? configResult.value.data?.data : null;
         setEvent(eventData);
-        setWorkspace({ teams: scoped(teamsResult), judges: scoped(judgesResult), evaluation: config || null });
+        setEvaluation(configResult.status === 'fulfilled' ? configResult.value.data?.data || null : null);
       } catch (loadError) {
         if (!cancelled) setError(loadError.message || 'Unable to load this event.');
       } finally {
@@ -68,9 +61,9 @@ function OrganizerEventWorkspace() {
   }, [eventId, analyticsRequestKey]);
 
   const cards = [
-    { title: 'Teams', count: workspace.teams, detail: 'Manage teams registered for this event.', action: 'Open Teams', to: `/organizer/events/${eventId}/teams` },
-    { title: 'Judges', count: workspace.judges, detail: 'Manage judges and their team assignments.', action: 'Open Judges', to: `/organizer/events/${eventId}/judges` },
-    { title: 'Evaluation', count: null, detail: workspace.evaluation ? `Configured · ${workspace.evaluation.model}` : 'Not configured', action: 'Open Evaluation', to: `/organizer/events/${eventId}/evaluation`, evaluation: true },
+    { title: 'Teams', count: eventAnalytics?.totalTeams ?? null, detail: 'Manage teams registered for this event.', action: 'Open Teams', to: `/organizer/events/${eventId}/teams` },
+    { title: 'Judges', count: eventAnalytics?.totalJudges ?? null, detail: 'Manage judges and their team assignments.', action: 'Open Judges', to: `/organizer/events/${eventId}/judges` },
+    { title: 'Evaluation', count: null, detail: evaluation ? `Configured · ${evaluation.model}` : 'Not configured', action: 'Open Evaluation', to: `/organizer/events/${eventId}/evaluation`, evaluation: true },
     { title: 'Announcements', count: null, detail: 'Send event updates to judges or team members.', action: 'Open Announcements', to: `/organizer/events/${eventId}/announcements`, evaluation: true },
     { title: 'Results', count: null, detail: 'Review event results and standings.', action: 'Open Results', to: `/organizer/events/${eventId}/results`, evaluation: true },
   ];

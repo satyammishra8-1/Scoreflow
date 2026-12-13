@@ -45,7 +45,7 @@ function validateDynamicEvaluationSchema(value, { existingNames = [] } = {}) {
     const label = boundedText(field.label, path + ' label', 150, errors, { required: true });
     const fieldDescription = boundedText(field.description || '', path + ' description', 1000, errors);
     const rationale = boundedText(field.rationale || '', path + ' rationale', 400, errors);
-    if (typeof field.required !== 'boolean') errors.push(path + ' required must be a boolean.');
+    if (type !== 'group' && typeof field.required !== 'boolean') errors.push(path + ' required must be a boolean.');
     if (type !== 'score' && (field.maxMarks != null || field.weight != null)) errors.push(path + ' cannot contain score values for this field type.');
     if (type !== 'group' && field.children != null) errors.push(path + ' cannot contain child fields for this field type.');
     if (!['single_select', 'multi_select'].includes(type) && field.options != null) errors.push(path + ' cannot contain options for this field type.');

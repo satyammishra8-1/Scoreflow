@@ -29,7 +29,7 @@ function DynamicField({
   if (field.type === 'group') {
     return (
       <fieldset className="dynamic-evaluation-group">
-        <legend>{field.label} {required}</legend>
+        <legend>{field.label}</legend>
         {field.description && <p>{field.description}</p>}
 
         {(field.children || []).map((child) => (

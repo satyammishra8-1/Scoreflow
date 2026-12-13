@@ -453,6 +453,7 @@ function normalizeEvaluationScores(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const normalized = {};
   for (const key of Object.keys(value)) {
+    if (value[key] == null || (typeof value[key] === 'string' && !value[key].trim())) continue;
     const numberValue = Number(value[key]);
     normalized[key] = Number.isFinite(numberValue) ? numberValue : 0;
   }
@@ -465,7 +466,7 @@ function validateEvaluationPayload(payload = {}) {
   const judgeId = typeof payload.judgeId === 'string' ? payload.judgeId.trim() : '';
   const teamId = typeof payload.teamId === 'string' ? payload.teamId.trim() : '';
   const scores = normalizeEvaluationScores(payload.scores);
-  const totalScore = Number(payload.totalScore);
+  const totalScore = payload.totalScore == null ? 0 : Number(payload.totalScore);
   const feedback = typeof payload.feedback === 'string' ? payload.feedback.trim() : '';
   const status = typeof payload.status === 'string' ? payload.status.trim() : 'NOT_STARTED';
   const attendance = typeof payload.attendance === 'string' ? payload.attendance.trim() : 'Present';
@@ -484,7 +485,31 @@ function validateEvaluationPayload(payload = {}) {
   if (!eventId || !isValidObjectId(eventId)) errors.eventId = 'A valid eventId is required.';
   if (!judgeId || !isValidObjectId(judgeId)) errors.judgeId = 'A valid judgeId is required.';
   if (!teamId || !isValidObjectId(teamId)) errors.teamId = 'A valid teamId is required.';
-  if (!Number.isFinite(totalScore) || totalScore < 0) {
+  if (payload.scores != null && (!payload.scores || typeof payload.scores !== 'object' || Array.isArray(payload.scores))) {
+    errors.scores = 'Scores must be an object.';
+  } else if (payload.scores && Object.keys(payload.scores).length > 200) {
+    errors.scores = 'An evaluation may contain no more than 200 scores.';
+  } else if (payload.scores && Object.entries(payload.scores).some(([key, value]) => {
+    if (!key || key.length > 100 || value == null || (typeof value === 'string' && !value.trim())) return false;
+    const numberValue = typeof value === 'number' || typeof value === 'string' ? Number(value) : Number.NaN;
+    return !Number.isFinite(numberValue) || numberValue < 0 || numberValue > 10000;
+  })) {
+    errors.scores = 'Every score must be a finite number between zero and 10000.';
+  }
+  if (payload.feedback != null && (typeof payload.feedback !== 'string' || payload.feedback.length > 4000)) {
+    errors.feedback = 'Feedback must be text under 4000 characters.';
+  }
+  if (payload.textAnswers != null && (!payload.textAnswers || typeof payload.textAnswers !== 'object' || Array.isArray(payload.textAnswers))) {
+    errors.textAnswers = 'Text answers must be an object.';
+  } else if (payload.textAnswers && (Object.keys(payload.textAnswers).length > 200 || Object.entries(payload.textAnswers).some(([key, value]) => !key || key.length > 100 || typeof value !== 'string' || value.length > 4000))) {
+    errors.textAnswers = 'Text answers must contain at most 200 named strings under 4000 characters each.';
+  }
+  if (payload.flags != null && (!payload.flags || typeof payload.flags !== 'object' || Array.isArray(payload.flags))) {
+    errors.flags = 'Flags must be an object.';
+  } else if (payload.flags && (Object.keys(payload.flags).length > 200 || Object.entries(payload.flags).some(([key, value]) => !key || key.length > 100 || typeof value !== 'boolean'))) {
+    errors.flags = 'Flags must contain at most 200 named boolean values.';
+  }
+  if (payload.totalScore != null && (!Number.isFinite(totalScore) || totalScore < 0)) {
     errors.totalScore = 'Enter a valid total score.';
   }
   if (!['NOT_STARTED', 'IN_PROGRESS', 'PAUSED', 'COMPLETED'].includes(status)) {
@@ -593,7 +618,7 @@ exports.createEvaluation = async (req, res) => {
       });
     }
 
-    const { errors: referentialErrors } = await validateEvaluationSubmission(req.body);
+    const { errors: referentialErrors, totals } = await validateEvaluationSubmission(req.body);
 
     if (Object.keys(referentialErrors).length > 0) {
       return res.status(400).json({
@@ -602,6 +627,8 @@ exports.createEvaluation = async (req, res) => {
         details: referentialErrors,
       });
     }
+
+    if (totals) Object.assign(normalized, totals);
 
     const evaluation = await Evaluation.findOneAndUpdate(
       {

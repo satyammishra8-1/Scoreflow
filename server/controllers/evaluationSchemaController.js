@@ -23,6 +23,15 @@ function listExistingCriteria(config, { includeDynamicSchema = false } = {}) {
   return names;
 }
 
+function getConfigurationSummary(config) {
+  const enabledFeatures = [];
+  if (config?.criteriaBased?.criteria?.length) enabledFeatures.push('criteria-based');
+  if (config?.liveDemo?.criteria?.length) enabledFeatures.push('live-demo');
+  if (config?.custom?.fields?.length) enabledFeatures.push('custom');
+  if (config?.dynamicSchema?.sections?.length) enabledFeatures.push('dynamic-schema');
+  return { model: config?.model || null, enabledFeatures };
+}
+
 function createEvaluationSchemaController({ EventModel = Event, ConfigModel = EvaluationConfiguration, fetchImpl = global.fetch, serviceUrl = process.env.AI_SERVICE_URL || 'http://localhost:8000', serviceSecret = process.env.AI_SERVICE_SHARED_SECRET || '', isValidId = mongoose.Types.ObjectId.isValid } = {}) {
   return async function generateEvaluationSchema(req, res) {
     try {
@@ -30,10 +39,20 @@ function createEvaluationSchemaController({ EventModel = Event, ConfigModel = Ev
       if (!isValidId(eventId)) return res.status(400).json({ success: false, error: 'A valid eventId is required.' });
       const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
       if (prompt.length < 10 || prompt.length > 5000) return res.status(400).json({ success: false, error: 'Describe the evaluation in 10 to 5000 characters.' });
+      const draftLabels = req.body?.draftLabels == null ? [] : req.body.draftLabels;
+      if (!Array.isArray(draftLabels) || draftLabels.length > 120 || draftLabels.some((label) => typeof label !== 'string' || !label.trim() || label.trim().length > 150)) {
+        return res.status(400).json({ success: false, error: 'Draft labels must be a list of at most 120 names, each 1 to 150 characters.' });
+      }
+      if (req.body?.requireEvidenceQuestions != null && typeof req.body.requireEvidenceQuestions !== 'boolean') {
+        return res.status(400).json({ success: false, error: 'requireEvidenceQuestions must be a boolean.' });
+      }
       const event = await EventModel.findById(eventId).lean();
       if (!event) return res.status(404).json({ success: false, error: 'Event not found.' });
       const config = await ConfigModel.findOne({ eventId: String(event._id) }).lean();
       const existingCriteria = listExistingCriteria(config, { includeDynamicSchema: true });
+      if (existingCriteria.length > 500 || existingCriteria.some((name) => name.length > 200)) {
+        return res.status(400).json({ success: false, error: 'The saved evaluation configuration exceeds the supported name limit. Reduce or shorten existing criteria before generating more.' });
+      }
       if (!serviceSecret.trim()) return res.status(503).json({
         success: false,
         error: 'AI service authentication is not configured. Set the same AI_SERVICE_SHARED_SECRET in the Node backend and AI service, then restart both services.',
@@ -43,7 +62,17 @@ function createEvaluationSchemaController({ EventModel = Event, ConfigModel = Ev
       try {
         response = await fetchImpl(serviceUrl.replace(/\/$/, '') + '/evaluation-schema/generate', {
           method: 'POST', headers: { 'content-type': 'application/json', 'X-ScoreFlow-Service-Token': serviceSecret },
-          body: JSON.stringify({ prompt, eventName: event.name, eventType: event.type, eventDescription: event.description || '', evaluationModel: config?.model || null, existingCriteria }),
+          body: JSON.stringify({
+            prompt,
+            eventName: event.name,
+            eventType: event.type,
+            eventDescription: event.description || '',
+            evaluationModel: config?.model || null,
+            existingCriteria,
+            draftLabels: draftLabels.map((label) => label.trim()),
+            requireEvidenceQuestions: req.body?.requireEvidenceQuestions === true,
+            configurationSummary: getConfigurationSummary(config),
+          }),
           signal: AbortSignal.timeout(210000),
         });
       } catch (error) {

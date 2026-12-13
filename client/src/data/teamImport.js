@@ -5,6 +5,9 @@ import {
 } from './teamValidation.js';
 
 const requiredColumns = ['teamNumber', 'memberName'];
+const MAX_WORKBOOK_BYTES = 10 * 1024 * 1024;
+const MAX_WORKSHEET_ROWS = 10000;
+const MAX_TEAM_MEMBERS = 100;
 
 const columnAliases = {
   teamNumber: ['team', 'teamno', 'teamnumber', 'teamid'],
@@ -94,6 +97,7 @@ export async function createSampleWorkbook() {
 
 export async function parseTeamWorkbook(file) {
   if (!file || file.size === 0) throw new Error('The selected file is empty.');
+  if (file.size > MAX_WORKBOOK_BYTES) throw new Error('This workbook is too large. Choose a file no larger than 10 MB.');
   const extension = file.name.split('.').pop()?.toLowerCase();
   if (!['xlsx', 'xls'].includes(extension || '')) {
     throw new Error('Unsupported file type. Choose an .xlsx or .xls workbook.');
@@ -114,6 +118,12 @@ export async function parseTeamWorkbook(file) {
   const sheetName = workbook.SheetNames[0];
   if (!sheetName) throw new Error('This workbook does not contain a worksheet.');
   const worksheet = workbook.Sheets[sheetName];
+  if (worksheet['!ref']) {
+    const range = XLSX.utils.decode_range(worksheet['!ref']);
+    if (range.e.r - range.s.r + 1 > MAX_WORKSHEET_ROWS + 1) {
+      throw new Error(`This worksheet exceeds the ${MAX_WORKSHEET_ROWS.toLocaleString()} row limit.`);
+    }
+  }
   const rawRows = XLSX.utils.sheet_to_json(worksheet, {
     header: 1,
     defval: '',
@@ -127,6 +137,9 @@ export async function parseTeamWorkbook(file) {
     return requiredColumns.every((field) => columnMap[field] !== undefined);
   });
   const headerIndex = completeHeaderIndex >= 0 ? completeHeaderIndex : firstContentIndex;
+  if (rawRows.length - headerIndex - 1 > MAX_WORKSHEET_ROWS) {
+    throw new Error(`This worksheet exceeds the ${MAX_WORKSHEET_ROWS.toLocaleString()} row limit.`);
+  }
 
   const headers = rawRows[headerIndex].map(cleanCell);
   const { columnMap, duplicates } = buildColumnMap(headers);
@@ -160,6 +173,7 @@ export async function parseTeamWorkbook(file) {
   const errors = [];
   const warnings = [];
   const warningRows = new Set();
+  const warningKeys = new Set();
   const teamsByNumber = new Map();
   const memberRows = [];
   let currentTeamNumber = '';
@@ -167,6 +181,9 @@ export async function parseTeamWorkbook(file) {
   let currentTeamName = '';
 
   function addWarning(rowNumber, teamNumber, code, message) {
+    const key = `${rowNumber}:${code}`;
+    if (warningKeys.has(key)) return;
+    warningKeys.add(key);
     warnings.push(rowWarning(rowNumber, teamNumber, code, message));
     warningRows.add(rowNumber);
   }
@@ -270,6 +287,15 @@ export async function parseTeamWorkbook(file) {
     if (!team.project && project) team.project = project;
     if (!teamName && !team.name) team.name = `Team ${teamNumber}`;
     if (judge && !team.judges.includes(judge)) team.judges.push(judge);
+    if (team.members.length >= MAX_TEAM_MEMBERS) {
+      errors.push(rowError(
+        rowNumber,
+        teamNumber,
+        `Team No. ${teamNumber} exceeds the ${MAX_TEAM_MEMBERS} member limit.`,
+        'Split this team across a different team number or remove extra member rows.',
+      ));
+      return;
+    }
 
     const member = {
       id: createLocalId('member'),
@@ -300,15 +326,6 @@ export async function parseTeamWorkbook(file) {
     }
     if (!usn && columnMap.usn !== undefined) addWarning(rowNumber, teamNumber, 'missing-usn', 'USN/member ID is not provided; this is allowed.');
     if (!section && columnMap.section !== undefined) addWarning(rowNumber, teamNumber, 'missing-section', 'Section is not provided; this is allowed.');
-    if (columnMap.email !== undefined && !email) {
-      addWarning(rowNumber, teamNumber, 'email-blank', 'Email is blank; this is allowed and will be stored as blank.');
-    }
-    if (columnMap.github !== undefined && !github) {
-      addWarning(rowNumber, teamNumber, 'github-blank', 'GitHub is blank; this is allowed and will be stored as blank.');
-    }
-    if (columnMap.demo !== undefined && !demo) {
-      addWarning(rowNumber, teamNumber, 'demo-blank', 'Demo is blank; this is allowed and will be stored as blank.');
-    }
   });
 
   teamsByNumber.forEach((team) => {
@@ -324,15 +341,16 @@ export async function parseTeamWorkbook(file) {
   });
 
   const invalidRows = new Set(errors.map((item) => item.rowNumber));
-  const groupedWarnings = [...new Map(warnings.map((warning) => [warning.code, warning])).values()]
-    .map((warning) => {
-      const matches = warnings.filter((item) => item.code === warning.code);
-      return {
-        ...warning,
-        rows: matches.map((item) => item.rowNumber),
-        count: matches.length,
-      };
-    });
+  const groupedWarningsByCode = new Map();
+  warnings.forEach((warning) => {
+    if (!groupedWarningsByCode.has(warning.code)) {
+      groupedWarningsByCode.set(warning.code, { ...warning, rows: [], count: 0 });
+    }
+    const grouped = groupedWarningsByCode.get(warning.code);
+    grouped.rows.push(warning.rowNumber);
+    grouped.count += 1;
+  });
+  const groupedWarnings = [...groupedWarningsByCode.values()];
   const validRowCount = memberRows.filter((rowNumber) => !invalidRows.has(rowNumber)).length;
   const groupedTeams = [...teamsByNumber.values()].filter((team) => team.members.length > 0);
   return {

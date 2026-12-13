@@ -333,15 +333,18 @@ function OrganizerTeamsEvent({ eventId }) {
     let replacedCount = 0;
     let skippedCount = 0;
     let importedMembers = 0;
+    let importError = null;
 
-    try {
-      for (const { imported, existing, action } of importPlan) {
-        if (action === 'skip') {
-          skippedCount += 1;
-          continue;
-        }
-        if (action === 'blocked') throw new Error(`Choose whether to skip or replace existing team ${imported.number}.`);
-        importedMembers += imported.members.length;
+    for (const { imported, existing, action } of importPlan) {
+      if (action === 'skip') {
+        skippedCount += 1;
+        continue;
+      }
+      if (action === 'blocked') {
+        importError = new Error(`Choose whether to skip or replace existing team ${imported.number}.`);
+        break;
+      }
+      try {
         if (action === 'replace') {
           await API.put(
             `/teams/${encodeURIComponent(getTeamKey(existing))}`,
@@ -352,24 +355,55 @@ function OrganizerTeamsEvent({ eventId }) {
           await API.post('/teams', toApiPayload(imported, eventId));
           addedCount += 1;
         }
+        importedMembers += imported.members.length;
+      } catch (error) {
+        importError = error;
+        break;
       }
+    }
 
-      await refreshTeams();
+    try {
+      const refreshResult = await refreshTeams();
+      const importedTeams = addedCount + replacedCount;
+      if (importError) {
+        const detail = getApiErrorMessage(importError, 'Unable to import the next team.');
+        const refreshNote = refreshResult.ok
+          ? 'The team list has been refreshed.'
+          : `The team list could not be refreshed${refreshResult.error ? `: ${refreshResult.error}` : ''}. Reload it before retrying.`;
+        setPageMessage({
+          type: 'error',
+          text: importedTeams
+            ? `Import partially completed: ${addedCount} added, ${replacedCount} replaced (${importedMembers} members), and ${skippedCount} skipped before an error: ${detail} ${refreshNote}`
+            : `${detail} ${refreshNote}`,
+        });
+        return;
+      }
       setPreviewData(null);
       setSelectedFile(null);
       setDuplicateStrategy('');
-      const importedTeams = addedCount + replacedCount;
+      if (!refreshResult.ok && importedTeams === 0) {
+        setPageMessage({
+          type: 'error',
+          text: `No teams were added or replaced; ${skippedCount} existing ${skippedCount === 1 ? 'team was' : 'teams were'} skipped, but the team list could not be refreshed. Reload the page to verify the result.`,
+        });
+        return;
+      }
       setPageMessage(importedTeams > 0
         ? {
           type: 'success',
-          text: `Teams imported successfully: ${importedTeams} ${importedTeams === 1 ? 'team' : 'teams'} • ${importedMembers} ${importedMembers === 1 ? 'member' : 'members'}${skippedCount > 0 ? ` • ${skippedCount} existing ${skippedCount === 1 ? 'team' : 'teams'} skipped` : ''}${previewData.invalidRows > 0 ? ` • ${previewData.invalidRows} invalid ${previewData.invalidRows === 1 ? 'row' : 'rows'} skipped` : ''}.`,
+          text: refreshResult.ok
+            ? `Teams imported successfully: ${importedTeams} ${importedTeams === 1 ? 'team' : 'teams'} • ${importedMembers} ${importedMembers === 1 ? 'member' : 'members'}${skippedCount > 0 ? ` • ${skippedCount} existing ${skippedCount === 1 ? 'team' : 'teams'} skipped` : ''}${previewData.invalidRows > 0 ? ` • ${previewData.invalidRows} invalid ${previewData.invalidRows === 1 ? 'row' : 'rows'} skipped` : ''}.`
+            : `Teams were imported (${addedCount} added, ${replacedCount} replaced), but the team list could not be refreshed. Reload the page to verify the result.`,
         }
         : {
           type: 'success',
           text: `No teams were added or replaced; ${skippedCount} existing ${skippedCount === 1 ? 'team was' : 'teams were'} skipped.`,
         });
     } catch (error) {
-      setPageMessage({ type: 'error', text: getApiErrorMessage(error, 'Unable to import teams. Try again.') });
+      setPageMessage({
+        type: 'error',
+        text: `Teams were imported (${addedCount} added, ${replacedCount} replaced), but the team list could not be refreshed: ${getApiErrorMessage(error, 'Reload the page to verify the result.')}`,
+      });
     } finally {
       setIsImporting(false);
     }

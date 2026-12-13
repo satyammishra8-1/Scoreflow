@@ -1,4 +1,5 @@
 const numericScoreDone = (value, max) => {
+  if (value == null || (typeof value === 'string' && !value.trim())) return false;
   const numeric = Number(value);
   return Number.isFinite(numeric) && numeric >= 0 && numeric <= Number(max);
 };
@@ -54,11 +55,10 @@ export function buildModelRequirements({
     case 'open-holistic': {
       const min = Number(config?.openHolistic?.scoreMin ?? 0);
       const max = Number(config?.openHolistic?.scoreMax ?? 100);
-      const overall = Number(scores.overall);
       requirements.push({
         id: 'overall',
         label: 'Overall Score',
-        done: Number.isFinite(overall) && overall >= min && overall <= max,
+        done: numericScoreDone(scores.overall, max) && Number(scores.overall) >= min,
       });
       if (config?.openHolistic?.githubReview !== false) {
         requirements.push({ id: 'githubReviewed', label: 'GitHub Review', done: Boolean(flags.githubReviewed) });

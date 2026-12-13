@@ -44,6 +44,11 @@ function mockController({ pending = false, outsideTeam = false, fetchImpl, confi
   let lastInput = null;
   const eventModel = { findById: (id) => ({ select() { return this; }, lean: async () => String(id) === eventId ? { _id: eventId, name: 'TechNova Hackathon', type: 'Hackathon' } : null }) };
   const teamModel = {
+    find: (query) => ({
+      select() { return this; },
+      lean: async () => [teamValue].filter((item) => String(item.eventId) === String(query.eventId)
+        && query._id.$in.map(String).includes(String(item._id))),
+    }),
     findOne: (query) => ({ select() { return this; }, lean: async () => String(query._id) === teamId && String(query.eventId) === eventId
       ? (outsideTeam ? null : teamValue) : null }),
   };
@@ -60,7 +65,12 @@ function mockController({ pending = false, outsideTeam = false, fetchImpl, confi
       return value;
     },
     findOne: (query) => ({ lean: async () => stored.get(`${query.event}:${query.team}`) || null }),
-    find: (query) => ({ sort() { return this; }, lean: async () => [...stored.values()].filter((report) => String(report.event) === String(query.event)) }),
+    find: (query) => ({
+      sort() { return this; },
+      skip() { return this; },
+      limit() { return this; },
+      lean: async () => [...stored.values()].filter((report) => String(report.event) === String(query.event)),
+    }),
   };
   const controller = createResultReportController({
     EventModel: eventModel,

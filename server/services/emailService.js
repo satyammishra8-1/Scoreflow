@@ -111,7 +111,12 @@ function createEmailService({ DeliveryModel = EmailDelivery, fetchImpl = (...arg
       });
     } catch (error) {
       logger.error(`Brevo ${category} email request failed:`, error.message);
-      await DeliveryModel.updateOne({ _id: delivery._id }, { $set: { status: 'unknown', reason: 'The provider response was not received; acceptance is unknown.', lastEventAt: new Date() } }).catch(() => {});
+      await DeliveryModel.updateOne(
+        { _id: delivery._id, status: 'sending' },
+        { $set: { status: 'unknown', reason: 'The provider response was not received; acceptance is unknown.' } },
+      ).catch((updateError) => {
+        logger.error('Failed to save the unknown Brevo outcome:', updateError.message);
+      });
       return { accepted: false, status: 'unknown', code: 'provider_unreachable', message: 'The email provider could not be reached; acceptance is unknown.' };
     }
 
@@ -120,7 +125,10 @@ function createEmailService({ DeliveryModel = EmailDelivery, fetchImpl = (...arg
         try { responseBody = await response.text(); } catch { /* Keep the provider response status. */ }
         const safeReason = responseBody.match(/"code"\s*:\s*"([a-zA-Z0-9_-]{1,80})"/)?.[1] || `HTTP ${response.status}`;
         logger.error(`Brevo rejected ${category} email (${safeReason}).`);
-        await DeliveryModel.updateOne({ _id: delivery._id }, { $set: { status: 'failed', reason: `Brevo rejected the request (${safeReason}).`, lastEventAt: new Date() } }).catch((error) => {
+        await DeliveryModel.updateOne(
+          { _id: delivery._id, status: 'sending' },
+          { $set: { status: 'failed', reason: `Brevo rejected the request (${safeReason}).` } },
+        ).catch((error) => {
           logger.error('Failed to save Brevo rejection status:', error.message);
         });
         return { accepted: false, status: 'failed', code: 'provider_rejected', message: 'Brevo rejected this email. Check the sender verification and request configuration.' };
@@ -131,8 +139,8 @@ function createEmailService({ DeliveryModel = EmailDelivery, fetchImpl = (...arg
       const result = await response.json();
       if (typeof result?.messageId === 'string') providerMessageId = result.messageId.trim();
     } catch { /* A successful HTTP response is accepted even if Brevo omitted its optional JSON body. */ }
-    await DeliveryModel.updateOne({ _id: delivery._id }, { $set: {
-      status: 'accepted', providerMessageId, acceptedAt: new Date(), lastEventAt: new Date(),
+    await DeliveryModel.updateOne({ _id: delivery._id, status: 'sending' }, { $set: {
+      status: 'accepted', providerMessageId, acceptedAt: new Date(),
     } }).catch((error) => {
       logger.error('Brevo accepted the email, but delivery tracking could not be updated:', error.message);
     });

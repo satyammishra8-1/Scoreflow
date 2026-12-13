@@ -74,6 +74,11 @@ export function buildEventResults({ eventId, teams = [], judges = [], evaluation
   const scopedJudges = judges.filter((judge) => String(judge.eventId) === eventKey && idOf(judge));
   const judgeById = new Map(scopedJudges.map((judge) => [idOf(judge), judge]));
   const teamById = new Map(scopedTeams.map((team) => [idOf(team), team]));
+  const assignedJudgesByTeam = new Map(scopedTeams.map((team) => [idOf(team), []]));
+  scopedJudges.forEach((judge) => {
+    const assignedTeamIds = new Set((Array.isArray(judge.assignedTeamIds) ? judge.assignedTeamIds : []).map(String));
+    assignedTeamIds.forEach((teamId) => assignedJudgesByTeam.get(teamId)?.push(judge));
+  });
   const validEvaluations = evaluations.filter((evaluation) => {
     const judgeId = String(evaluation.judgeId);
     const teamId = String(evaluation.teamId);
@@ -81,33 +86,45 @@ export function buildEventResults({ eventId, teams = [], judges = [], evaluation
     return String(evaluation.eventId) === eventKey
       && teamIds.has(teamId)
       && judge
-      && Array.isArray(judge.assignedTeamIds)
-      && judge.assignedTeamIds.map(String).includes(teamId);
+      && assignedJudgesByTeam.get(teamId)?.some((assignedJudge) => idOf(assignedJudge) === judgeId);
   });
   const criteria = criteriaFor(config);
   const completed = validEvaluations.filter((evaluation) => evaluation.status === 'COMPLETED');
+  const completedByTeamAndJudge = new Map();
+  const completedCountByTeam = new Map();
+  const completedTeamIdsByJudge = new Map();
+  completed.forEach((evaluation) => {
+    const teamId = String(evaluation.teamId);
+    const judgeId = String(evaluation.judgeId);
+    completedCountByTeam.set(teamId, (completedCountByTeam.get(teamId) || 0) + 1);
+    if (!completedByTeamAndJudge.has(teamId)) completedByTeamAndJudge.set(teamId, new Map());
+    const evaluationsByJudge = completedByTeamAndJudge.get(teamId);
+    if (!evaluationsByJudge.has(judgeId)) evaluationsByJudge.set(judgeId, evaluation);
+    if (!completedTeamIdsByJudge.has(judgeId)) completedTeamIdsByJudge.set(judgeId, new Set());
+    completedTeamIdsByJudge.get(judgeId).add(teamId);
+  });
   const teamResults = scopedTeams.map((team) => {
     const teamId = idOf(team);
-    const assignedJudges = scopedJudges.filter((judge) => (judge.assignedTeamIds || []).map(String).includes(teamId));
-    const submitted = completed.filter((evaluation) => String(evaluation.teamId) === teamId);
+    const assignedJudges = assignedJudgesByTeam.get(teamId);
+    const submittedCount = completedCountByTeam.get(teamId) || 0;
+    const evaluationsByJudge = completedByTeamAndJudge.get(teamId);
     const judgeRows = assignedJudges.map((judge) => {
-      const evaluation = submitted.find((item) => String(item.judgeId) === idOf(judge));
+      const evaluation = evaluationsByJudge?.get(idOf(judge));
       return { judge, evaluation, scores: evaluation ? scoreDetails(evaluation, config, criteria) : null };
     });
     const weightedScores = judgeRows.map((row) => row.scores?.weighted).filter(Number.isFinite);
     return {
       team,
-      status: assignedJudges.length > 0 && submitted.length === assignedJudges.length ? 'Completed' : 'Pending',
-      submittedCount: submitted.length,
+      status: assignedJudges.length > 0 && submittedCount === assignedJudges.length ? 'Completed' : 'Pending',
+      submittedCount,
       assignedCount: assignedJudges.length,
       judgeRows,
       averageWeighted: weightedScores.length ? Number((weightedScores.reduce((sum, value) => sum + value, 0) / weightedScores.length).toFixed(2)) : null,
     };
   });
   const judgeResults = scopedJudges.map((judge) => {
-    const assigned = (judge.assignedTeamIds || []).map(String).filter((teamId) => teamById.has(teamId));
-    const judgeCompleted = completed.filter((evaluation) => String(evaluation.judgeId) === idOf(judge));
-    const evaluatedTeamIds = new Set(judgeCompleted.map((evaluation) => String(evaluation.teamId)));
+    const assigned = (Array.isArray(judge.assignedTeamIds) ? judge.assignedTeamIds : []).map(String).filter((teamId) => teamById.has(teamId));
+    const evaluatedTeamIds = completedTeamIdsByJudge.get(idOf(judge)) || new Set();
     return { judge, assignedCount: assigned.length, completedCount: evaluatedTeamIds.size, pendingCount: Math.max(assigned.length - evaluatedTeamIds.size, 0) };
   });
   return { criteria, teams: teamResults, judges: judgeResults, submittedCount: completed.length };

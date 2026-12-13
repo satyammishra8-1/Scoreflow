@@ -34,6 +34,7 @@ function OrganizerAnnouncements() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const announcementRequestId = useRef(null);
+  const historyPollInFlight = useRef(false);
 
   async function loadHistory() {
     const result = await API.get(`/events/${encodeURIComponent(eventId)}/announcements`);
@@ -69,6 +70,28 @@ function OrganizerAnnouncements() {
     load();
     return () => { cancelled = true; };
   }, [eventId]);
+
+  const hasSendingAnnouncements = history.some((record) => record.status === 'sending');
+  useEffect(() => {
+    if (!hasSendingAnnouncements) return undefined;
+    let active = true;
+    const timer = globalThis.setInterval(async () => {
+      if (historyPollInFlight.current) return;
+      historyPollInFlight.current = true;
+      try {
+        const result = await API.get(`/events/${encodeURIComponent(eventId)}/announcements`);
+        if (active) setHistory(Array.isArray(result.data?.data) ? result.data.data : []);
+      } catch {
+        if (active) setNotice('The announcement is still processing, but its latest delivery status could not be refreshed.');
+      } finally {
+        historyPollInFlight.current = false;
+      }
+    }, 5000);
+    return () => {
+      active = false;
+      globalThis.clearInterval(timer);
+    };
+  }, [eventId, hasSendingAnnouncements]);
 
   const audience = audienceType === 'judges' ? judges : teams;
   const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -145,13 +168,19 @@ function OrganizerAnnouncements() {
       });
       const delivery = response.data?.data;
       announcementRequestId.current = null;
-      const deliveryNotice = `${response.data?.deliveryMessage || 'Announcement processing finished.'} ${delivery?.acceptedCount ?? 0} accepted, ${delivery?.deliveredCount ?? 0} delivered, ${delivery?.failedCount ?? 0} failed.`;
+      const deliveryNotice = delivery?.status === 'sending'
+        ? response.data?.deliveryMessage || 'Announcement accepted for processing.'
+        : `${response.data?.deliveryMessage || 'Announcement processing finished.'} ${delivery?.acceptedCount ?? 0} accepted, ${delivery?.deliveredCount ?? 0} delivered, ${delivery?.failedCount ?? 0} failed.`;
       if (delivery?.status === 'failed' || delivery?.status === 'partial' || delivery?.status === 'partial_accepted') setError(deliveryNotice);
       else setNotice(deliveryNotice);
-      if (delivery?.status === 'accepted' || delivery?.status === 'sent') {
+      if (['accepted', 'sent', 'sending'].includes(delivery?.status)) {
         setSubject(''); setMessage(''); setSelectedIds([]); setRecipientMode('all');
       }
-      await loadHistory();
+      try {
+        await loadHistory();
+      } catch {
+        setNotice('The announcement was accepted for processing, but its latest delivery status could not be refreshed.');
+      }
     } catch (sendError) {
       setError(getError(sendError, 'Unable to send this announcement.'));
     } finally {

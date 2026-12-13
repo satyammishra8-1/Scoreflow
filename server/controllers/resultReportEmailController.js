@@ -14,7 +14,11 @@ const { buildReportEvidence, evidenceFingerprint } = require('./resultReportCont
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BULK_TEAMS = 100;
+const MAX_CONCURRENT_REPORTS = 5;
+const MAX_CONCURRENT_MEMBER_EMAILS = 5;
 const SENDING_LOCK_MAX_AGE_MS = 15 * 60 * 1000;
+const MAX_DELIVERY_HISTORY = 5000;
+const MAX_EMAIL_DELIVERY_LOOKUPS = 25000;
 
 function validId(value) { return mongoose.Types.ObjectId.isValid(value); }
 function requestIdValid(value) { return typeof value === 'string' && /^[a-zA-Z0-9._:-]{8,100}$/.test(value); }
@@ -46,6 +50,27 @@ function deliveryData(value) {
   };
 }
 
+function configureQuery(query, options = {}) {
+  let configured = query;
+  if (options.select && typeof configured?.select === 'function') configured = configured.select(options.select);
+  if (options.sort && typeof configured?.sort === 'function') configured = configured.sort(options.sort);
+  if (options.limit != null && typeof configured?.limit === 'function') configured = configured.limit(options.limit);
+  if (options.lean && typeof configured?.lean === 'function') configured = configured.lean();
+  return configured;
+}
+
+async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await worker(items[index], index);
+    }
+  }));
+  return results;
+}
+
 function createResultReportEmailController({
   EventModel = Event,
   TeamModel = Team,
@@ -60,14 +85,20 @@ function createResultReportEmailController({
 } = {}) {
   async function getEligibility(eventId, teamId) {
     if (!isValidId(eventId) || !isValidId(teamId)) return { error: 'A valid eventId and teamId are required.', status: 400 };
-    const event = await EventModel.findById(eventId).lean();
-    if (!event) return { error: 'Event not found.', status: 404 };
-    const team = await TeamModel.findOne({ _id: teamId, eventId }).lean();
-    if (!team) return { error: 'Team not found for this event.', status: 404 };
-    const [judges, evaluationRows, config] = await Promise.all([
+    const loaded = await getEligibilityBatch(eventId, [teamId]);
+    return loaded.get(String(teamId)) || { error: 'Team not found for this event.', status: 404 };
+  }
+
+  async function getEligibilityBatch(eventId, teamIds, existingEvent = null) {
+    const event = existingEvent || await EventModel.findById(eventId).lean();
+    if (!event) return new Map(teamIds.map((teamId) => [String(teamId), { error: 'Event not found.', status: 404 }]));
+    const uniqueTeamIds = [...new Set(teamIds.map(String).filter((teamId) => isValidId(teamId)))];
+    const [teams, judges, evaluationRows, config, reports] = await Promise.all([
+      TeamModel.find({ _id: { $in: uniqueTeamIds }, eventId }).lean(),
       JudgeModel.find({ eventId }).lean(),
-      EvaluationModel.find({ eventId, teamId }).lean(),
+      EvaluationModel.find({ eventId, teamId: { $in: uniqueTeamIds } }).lean(),
       ConfigModel.findOne({ eventId: String(eventId) }).lean(),
+      ReportModel.find({ event: event._id, team: { $in: uniqueTeamIds } }).lean(),
     ]);
     const evaluations = evaluationRows.map((evaluation) => ({
       ...evaluation,
@@ -75,32 +106,45 @@ function createResultReportEmailController({
       textAnswers: evaluation.textAnswers instanceof Map ? Object.fromEntries(evaluation.textAnswers) : evaluation.textAnswers,
       flags: evaluation.flags instanceof Map ? Object.fromEntries(evaluation.flags) : evaluation.flags,
     }));
-    const teamKey = String(team._id);
-    const assigned = judges.filter((judge) => Array.isArray(judge.assignedTeamIds)
-      && judge.assignedTeamIds.map(String).includes(teamKey));
-    const completed = assigned.length > 0 && assigned.every((judge) => evaluations.some((evaluation) =>
-      String(evaluation.eventId) === String(eventId)
-      && String(evaluation.teamId) === teamKey
-      && String(evaluation.judgeId) === String(judge._id)
-      && evaluation.status === 'COMPLETED'));
-    if (!completed) return { error: 'A result report can only be sent after all assigned judges complete their evaluations.', status: 409 };
-
-    const report = await ReportModel.findOne({ event: event._id, team: team._id }).lean();
-    if (!report) return { error: 'Generate and save this team’s result report before sending it.', status: 404 };
-    if (!reportIsQualitative(report.report)) return { error: 'This saved report is invalid and cannot be emailed. Regenerate it first.', status: 409 };
-    if (!report.evidenceHash) return { error: 'This saved report is stale. Regenerate it before sending.', status: 409 };
     const { buildEventResults } = await import('../../shared/resultsUtils.mjs');
-    const result = buildEventResults({ eventId, teams: [team], judges, evaluations, config });
-    const teamResult = result.teams[0];
-    if (!teamResult || teamResult.status !== 'Completed' || teamResult.assignedCount < 1
-        || teamResult.submittedCount !== teamResult.assignedCount) {
-      return { error: 'A result report can only be sent after all assigned judges complete their evaluations.', status: 409 };
-    }
-    const currentEvidence = teamResult && buildReportEvidence({ event, team, config, judgeRows: teamResult.judgeRows });
-    if (!currentEvidence || report.evidenceHash !== evidenceFingerprint(currentEvidence)) {
-      return { error: 'This saved report is stale. Regenerate it before sending.', status: 409 };
-    }
-    return { event, team, report };
+    const results = buildEventResults({ eventId, teams, judges, evaluations, config });
+    const teamsById = new Map(teams.map((team) => [String(team._id), team]));
+    const resultsByTeamId = new Map(results.teams.map((teamResult) => [String(teamResult.team._id), teamResult]));
+    const reportsByTeamId = new Map(reports.map((report) => [String(report.team), report]));
+    const eligibilityById = new Map();
+    uniqueTeamIds.forEach((teamId) => {
+      const team = teamsById.get(teamId);
+      if (!team) {
+        eligibilityById.set(teamId, { error: 'Team not found for this event.', status: 404 });
+        return;
+      }
+      const teamResult = resultsByTeamId.get(teamId);
+      if (!teamResult || teamResult.status !== 'Completed' || teamResult.assignedCount < 1
+          || teamResult.submittedCount !== teamResult.assignedCount) {
+        eligibilityById.set(teamId, { error: 'A result report can only be sent after all assigned judges complete their evaluations.', status: 409 });
+        return;
+      }
+      const report = reportsByTeamId.get(teamId);
+      if (!report) {
+        eligibilityById.set(teamId, { error: 'Generate and save this team’s result report before sending it.', status: 404 });
+        return;
+      }
+      if (!reportIsQualitative(report.report)) {
+        eligibilityById.set(teamId, { error: 'This saved report is invalid and cannot be emailed. Regenerate it first.', status: 409 });
+        return;
+      }
+      if (!report.evidenceHash) {
+        eligibilityById.set(teamId, { error: 'This saved report is stale. Regenerate it before sending.', status: 409 });
+        return;
+      }
+      const currentEvidence = buildReportEvidence({ event, team, config, judgeRows: teamResult.judgeRows });
+      if (report.evidenceHash !== evidenceFingerprint(currentEvidence)) {
+        eligibilityById.set(teamId, { error: 'This saved report is stale. Regenerate it before sending.', status: 409 });
+        return;
+      }
+      eligibilityById.set(teamId, { event, team, report });
+    });
+    return eligibilityById;
   }
 
   async function priorRequest(eventId, teamId, requestId) {
@@ -113,8 +157,8 @@ function createResultReportEmailController({
     return DeliveryModel.findOne({ event: eventId, team: teamId, status: 'Sending' }).lean();
   }
 
-  async function sendOne(eventId, teamId, requestId) {
-    const loaded = await getEligibility(eventId, teamId);
+  async function sendOne(eventId, teamId, requestId, preloaded = null) {
+    const loaded = preloaded || await getEligibility(eventId, teamId);
     if (loaded.error) return { teamId: String(teamId), success: false, status: 'Failed', error: loaded.error };
 
     let delivery;
@@ -151,13 +195,11 @@ function createResultReportEmailController({
     }
 
     const members = Array.isArray(loaded.team.members) ? loaded.team.members : [];
-    const results = [];
-    for (const [memberIndex, member] of members.entries()) {
+    const results = await mapWithConcurrency(members, MAX_CONCURRENT_MEMBER_EMAILS, async (member, memberIndex) => {
       const memberName = String(member?.name || 'Team member').trim().slice(0, 200) || 'Team member';
       const email = emailOf(member?.email);
       if (!email) {
-        results.push({ memberIndex, memberName, status: 'Failed', reason: 'This team member does not have a valid email address.' });
-        continue;
+        return { memberIndex, memberName, status: 'Failed', reason: 'This team member does not have a valid email address.' };
       }
       try {
         const outcome = await sendEmail({
@@ -170,16 +212,16 @@ function createResultReportEmailController({
           contextId: loaded.team._id,
           referenceId: loaded.report._id,
         });
-        results.push({
+        return {
           memberIndex, memberName,
           status: outcome?.accepted ? 'Accepted' : ['unknown', 'suppressed'].includes(outcome?.status) ? (outcome.status === 'unknown' ? 'Unknown' : 'Suppressed') : 'Failed',
           trackingId: outcome?.trackingId || '', providerMessageId: outcome?.messageId || '',
           reason: outcome?.accepted ? '' : (outcome?.message || 'Email submission failed.'),
-        });
+        };
       } catch {
-        results.push({ memberIndex, memberName, status: 'Failed', reason: 'The email service is temporarily unavailable.' });
+        return { memberIndex, memberName, status: 'Unknown', reason: 'The provider response was not received; acceptance is unknown.' };
       }
-    }
+    });
     if (members.length === 0) {
       results.push({ memberIndex: 0, memberName: 'Team member', status: 'Failed', reason: 'No team members are registered for this team.' });
     }
@@ -191,7 +233,7 @@ function createResultReportEmailController({
         : unknownCount > 0 ? 'Unknown' : 'Failed';
     const completedAt = new Date();
     const saved = await DeliveryModel.findOneAndUpdate(
-      { _id: delivery._id },
+      { _id: delivery._id, status: 'Sending' },
       { $set: { status, members: results, completedAt } },
       { returnDocument: 'after', runValidators: true },
     ).lean();
@@ -222,25 +264,40 @@ function createResultReportEmailController({
       if (!Array.isArray(teamIds) || teamIds.length === 0 || teamIds.length > MAX_BULK_TEAMS) {
         return res.status(400).json({ success: false, error: `Select between one and ${MAX_BULK_TEAMS} teams.` });
       }
-      const event = await EventModel.findById(eventId).select('_id').lean();
+      const event = await EventModel.findById(eventId).lean();
       if (!event) return res.status(404).json({ success: false, error: 'Event not found.' });
       const selected = [...new Set(teamIds.map(String))];
-      const results = [];
-      for (const teamId of selected) {
-        if (!isValidId(teamId)) {
-          results.push({ teamId, success: false, status: 'Failed', error: 'Invalid team selection.' });
-          continue;
-        }
-        try {
-          const teamRequestId = createHash('sha256').update(`${requestId}:${teamId}`).digest('hex');
-          const result = await sendOne(eventId, teamId, teamRequestId);
-          results.push(result.success ? result : { ...result, error: result.error || 'Report delivery failed.' });
-        } catch (error) {
-          console.error('Failed to send a selected team result report:', error.message);
-          results.push({ teamId, success: false, status: 'Failed', error: 'This team’s report could not be sent. Other teams were processed.' });
-        }
+      let eligibleById;
+      try {
+        eligibleById = await getEligibilityBatch(eventId, selected, event);
+      } catch (error) {
+        console.error('Failed to validate selected team result reports:', error.message);
+        return res.status(500).json({ success: false, error: 'Unable to validate the selected report deliveries.' });
       }
-      return res.status(200).json({ success: true, data: results });
+      const results = selected.map((teamId) => {
+        if (!isValidId(teamId)) return { teamId, success: false, status: 'Failed', error: 'Invalid team selection.' };
+        const loaded = eligibleById.get(teamId);
+        if (loaded?.error) return { teamId, success: false, status: 'Failed', error: loaded.error };
+        return { teamId, success: true, status: 'Sending' };
+      });
+      const pending = selected.flatMap((teamId) => {
+        const loaded = eligibleById.get(teamId);
+        return isValidId(teamId) && loaded && !loaded.error ? [{ teamId, loaded }] : [];
+      });
+      setImmediate(() => {
+        mapWithConcurrency(pending, MAX_CONCURRENT_REPORTS, async ({ teamId, loaded }) => {
+          const teamRequestId = createHash('sha256').update(`${requestId}:${teamId}`).digest('hex');
+          try {
+            return await sendOne(eventId, teamId, teamRequestId, loaded);
+          } catch (error) {
+            console.error('Failed to send a selected team result report:', error.message);
+            return null;
+          }
+        }).catch((error) => {
+          console.error('Bulk result report delivery processing failed:', error.message);
+        });
+      });
+      return res.status(202).json({ success: true, data: results, message: 'Report deliveries accepted for processing.' });
     } catch (error) {
       console.error('Failed to process result report email selection:', error.message);
       return res.status(500).json({ success: false, error: 'Failed to process the selected report deliveries.' });
@@ -253,10 +310,38 @@ function createResultReportEmailController({
       if (!isValidId(eventId)) return res.status(400).json({ success: false, error: 'A valid eventId is required.' });
       const event = await EventModel.findById(eventId).select('_id').lean();
       if (!event) return res.status(404).json({ success: false, error: 'Event not found.' });
-      const [records, emailRows] = await Promise.all([
-        DeliveryModel.find({ event: event._id }).sort({ createdAt: -1, _id: -1 }).lean(),
-        EmailDeliveryModel.find({ eventId: event._id, category: 'result_report' }).select('+recipientEmail').sort({ createdAt: -1 }).lean(),
+      await DeliveryModel.updateMany(
+        { event: event._id, status: 'Sending', createdAt: { $lt: new Date(Date.now() - SENDING_LOCK_MAX_AGE_MS) } },
+        { $set: { status: 'Unknown', completedAt: new Date() } },
+      );
+      const deliveryPage = await configureQuery(DeliveryModel.find({ event: event._id }), {
+        sort: { createdAt: -1, _id: -1 },
+        limit: MAX_DELIVERY_HISTORY + 1,
+        lean: true,
+      });
+      const hasMore = deliveryPage.length > MAX_DELIVERY_HISTORY;
+      const records = hasMore ? deliveryPage.slice(0, MAX_DELIVERY_HISTORY) : deliveryPage;
+      const teamIds = [...new Set(records.map((record) => String(record.team)))];
+      const reportIds = [...new Set(records.map((record) => String(record.report)))];
+      const [teams, emailRows] = await Promise.all([
+        teamIds.length
+          ? configureQuery(TeamModel.find({ _id: { $in: teamIds }, eventId: event._id }), {
+            select: '_id members',
+            lean: true,
+          })
+          : [],
+        reportIds.length
+          ? configureQuery(EmailDeliveryModel.find({
+            eventId: event._id, category: 'result_report', referenceId: { $in: reportIds },
+          }), {
+            select: '+recipientEmail',
+            sort: { createdAt: -1 },
+            limit: MAX_EMAIL_DELIVERY_LOOKUPS,
+            lean: true,
+          })
+          : [],
       ]);
+      const teamsById = new Map(teams.map((team) => [String(team._id), team]));
       const latest = new Map();
       records.forEach((record) => { if (!latest.has(String(record.team))) latest.set(String(record.team), deliveryData(record)); });
       const latestByRecipient = new Map();
@@ -269,7 +354,7 @@ function createResultReportEmailController({
         deferred: 'Deferred', failed: 'Failed', blocked: 'Suppressed', spam: 'Suppressed', invalid: 'Suppressed', unsubscribed: 'Suppressed', unknown: 'Unknown', sending: 'Sending',
       };
       for (const [teamId, delivery] of latest) {
-        const team = await TeamModel.findOne({ _id: teamId, eventId: event._id }).lean();
+        const team = teamsById.get(teamId);
         if (!team) continue;
         const members = delivery.members.map((member) => {
           const email = emailOf(team.members?.[member.memberIndex]?.email);
@@ -280,14 +365,19 @@ function createResultReportEmailController({
           } : member;
         });
         const states = members.map((member) => member.status);
-        const resolved = states.length && states.every((status) => status === 'Delivered') ? 'Delivered'
+        const resolved = !states.length ? delivery.status
+          : states.every((status) => status === 'Delivered') ? 'Delivered'
           : states.some((status) => ['Bounced', 'Failed', 'Suppressed'].includes(status)) ? (states.some((status) => status === 'Delivered') ? 'Partially Bounced' : 'Bounced')
             : states.some((status) => status === 'Unknown' || status === 'Sending') ? 'Unknown'
               : states.every((status) => status === 'Sent' || status === 'Delivered') ? 'Sent'
                 : states.some((status) => status === 'Delivered') ? 'Partially Delivered' : 'Accepted';
         latest.set(teamId, { ...delivery, status: resolved, members });
       }
-      return res.status(200).json({ success: true, data: Object.fromEntries(latest) });
+      return res.status(200).json({
+        success: true,
+        data: Object.fromEntries(latest),
+        pagination: { limit: MAX_DELIVERY_HISTORY, hasMore },
+      });
     } catch (error) {
       console.error('Failed to retrieve result report delivery status:', error.message);
       return res.status(500).json({ success: false, error: 'Failed to retrieve report delivery status.' });
@@ -304,4 +394,4 @@ function loadedErrorStatus(error) {
 }
 
 const controller = createResultReportEmailController();
-module.exports = { ...controller, createResultReportEmailController, emailOf, requestIdValid, deliveryData };
+module.exports = { ...controller, createResultReportEmailController, emailOf, requestIdValid, deliveryData, configureQuery };

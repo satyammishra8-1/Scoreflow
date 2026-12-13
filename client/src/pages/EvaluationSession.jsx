@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Link } from 'react-router-dom';
 
@@ -77,11 +77,75 @@ function getCurrentTimestamp() {
 
 
 function getElapsedSecondsSince(startedAt) {
-
   if (!startedAt) return 0;
-
   return Math.max(0, Math.floor((getCurrentTimestamp() - Number(startedAt)) / 1000));
+}
 
+function getSessionDuration(session) {
+  return session.status === 'IN_PROGRESS'
+    ? Number(session.duration || 0) + getElapsedSecondsSince(session.startedAt)
+    : Number(session.duration || 0);
+}
+
+function EvaluationDuration({ session }) {
+  const [elapsedSeconds, setElapsedSeconds] = useState(() => getSessionDuration(session));
+
+  useEffect(() => {
+    const updateElapsed = () => setElapsedSeconds(getSessionDuration(session));
+    updateElapsed();
+    if (session.status !== 'IN_PROGRESS' || !session.startedAt) return undefined;
+    const timer = window.setInterval(updateElapsed, 1000);
+    return () => window.clearInterval(timer);
+  }, [session]);
+
+  const displayDuration = session.status === 'IN_PROGRESS'
+    ? getSessionDuration(session)
+    : elapsedSeconds;
+
+  return formatDuration(displayDuration);
+}
+
+function EvaluationTimer({ session, isReadOnly, onStart, onPause, onReset }) {
+  return (
+    <div className={`evaluation-session-timer timer-${session.status.toLowerCase()}`}>
+      <div className="evaluation-timer-topline">
+        <span>Evaluation Timer</span>
+        <span className="evaluation-timer-status">
+          <span className="evaluation-timer-status-dot" aria-hidden="true" />
+          {session.status === 'IN_PROGRESS'
+            ? 'Recording'
+            : session.status === 'PAUSED'
+              ? 'Paused'
+              : session.status === 'COMPLETED'
+                ? 'Completed'
+                : 'Not Started'}
+        </span>
+      </div>
+      <strong><EvaluationDuration session={session} /></strong>
+      {!isReadOnly && (
+        <div className="evaluation-timer-actions">
+          {session.status === 'NOT_STARTED' && (
+            <button type="button" className="evaluation-timer-button primary" onClick={onStart}>
+              Start
+            </button>
+          )}
+          {session.status === 'IN_PROGRESS' && (
+            <button type="button" className="evaluation-timer-button" onClick={onPause}>
+              Pause
+            </button>
+          )}
+          {session.status === 'PAUSED' && (
+            <button type="button" className="evaluation-timer-button primary" onClick={onStart}>
+              Resume
+            </button>
+          )}
+          <button type="button" className="evaluation-timer-button" onClick={onReset}>
+            Reset
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 
@@ -131,7 +195,11 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
     feedback: '',
     status: 'NOT_STARTED',
   }));
-  const [elapsedSeconds, setElapsedSeconds] = useState(() => Number(session.duration || 0));
+  const sessionRef = useRef(session);
+  const saveTimerRef = useRef(null);
+  const pendingSaveRef = useRef(null);
+  const saveQueueRef = useRef(Promise.resolve());
+  const saveVersionRef = useRef(0);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [evaluationLoading, setEvaluationLoading] = useState(true);
@@ -277,7 +345,7 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
           const api = response.data.data;
 
-          setSession({
+          const loadedSession = {
 
             id: api.id,
 
@@ -321,7 +389,9 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
             flags: typeof api.flags === 'object' ? { ...api.flags } : {},
 
-          });
+          };
+          sessionRef.current = loadedSession;
+          setSession(loadedSession);
 
         }
 
@@ -349,26 +419,6 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
 
 
-  useEffect(() => {
-    if (session.status !== 'IN_PROGRESS' || !session.startedAt) {
-      return undefined;
-    }
-
-    const updateElapsed = () => {
-      setElapsedSeconds(
-        Number(session.duration || 0) + getElapsedSecondsSince(session.startedAt),
-      );
-    };
-
-    const timer = window.setInterval(updateElapsed, 1000);
-    return () => window.clearInterval(timer);
-  }, [session.status, session.startedAt, session.duration]);
-
-  const displayDuration =
-    session.status === 'IN_PROGRESS'
-      ? Number(session.duration || 0) + getElapsedSecondsSince(session.startedAt)
-      : Number(elapsedSeconds || session.duration || 0);
-
   function startTimer() {
     if (isReadOnly || session.status === 'IN_PROGRESS') return;
 
@@ -378,8 +428,7 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
       status: 'IN_PROGRESS',
     };
 
-    persistSession(nextSession);
-    setElapsedSeconds(Number(session.duration || 0));
+    void persistSession(nextSession, { immediate: true });
   }
 
   function pauseTimer() {
@@ -395,8 +444,7 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
       status: 'PAUSED',
     };
 
-    persistSession(nextSession);
-    setElapsedSeconds(currentElapsed);
+    void persistSession(nextSession, { immediate: true });
   }
 
   function resetTimer() {
@@ -408,8 +456,7 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
       duration: 0,
       status: 'NOT_STARTED',
     };
-    persistSession(nextSession);
-    setElapsedSeconds(0);
+    void persistSession(nextSession, { immediate: true });
   }
 
   const modelRequirements = useMemo(
@@ -505,8 +552,7 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
 
 
-  async function persistSession(nextSession) {
-
+  function persistSession(nextSession, { immediate = false } = {}) {
     const attendanceInput = nextSession.memberAttendance || {};
     const memberAttendance = Object.fromEntries(teamMembers.flatMap((member, index) => {
       const key = getMemberAttendanceKey(member, index);
@@ -530,80 +576,94 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
     };
 
-    // Optimistic update keeps the UI responsive while the API persists.
-
-    setSession({ ...normalized, id: session.id });
+    const optimistic = { ...normalized, id: sessionRef.current.id };
+    const version = ++saveVersionRef.current;
+    sessionRef.current = optimistic;
+    setSession(optimistic);
 
     setError('');
 
     setSuccess('');
 
-    try {
-
-      const response = await API.post('/evaluations', {
-
-        eventId,
-
-        judgeId,
-
-        teamId,
-
-        scores: normalized.scores,
-
-        totalScore: normalized.totalScore,
-
-        weightedScore: normalized.weightedScore,
-
-        feedback: normalized.feedback || '',
-
-        status: normalized.status,
-
-        duration: normalized.duration,
-
-        attendance: normalized.attendance || 'Present',
-
-        memberAttendance: normalized.memberAttendance || {},
-
-        textAnswers: normalized.textAnswers || {},
-
-        flags: normalized.flags || {},
-
-        startedAt: normalized.startedAt ? new Date(normalized.startedAt) : null,
-
-        completedAt: normalized.completedAt ? new Date(normalized.completedAt) : null,
-
-      });
-
-      if (!response.data?.success) {
-
-        throw new Error(response.data?.error || 'Failed to save evaluation.');
-
-      }
-
-      const saved = response.data.data;
-
-      setSession((current) => ({
-
-        ...current,
-
-        id: saved.id,
-
-        totalScore: saved.totalScore ?? current.totalScore,
-
-        weightedScore: saved.weightedScore ?? current.weightedScore,
-
-      }));
-
-      return true;
-
-    } catch (err) {
-
-      setError(err?.response?.data?.error || 'Failed to save evaluation. Please try again.');
-
-      return false;
-
+    pendingSaveRef.current = { normalized, version };
+    if (saveTimerRef.current != null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
     }
 
+    if (immediate) return flushPendingSave();
+
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void flushPendingSave();
+    }, 1000);
+    return undefined;
+  }
+
+  async function flushPendingSave() {
+    if (saveTimerRef.current != null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    const pending = pendingSaveRef.current;
+    if (!pending) {
+      await saveQueueRef.current;
+      return true;
+    }
+    pendingSaveRef.current = null;
+
+    const write = async () => {
+      try {
+        const { normalized, version } = pending;
+        const response = await API.post('/evaluations', {
+          eventId,
+          judgeId,
+          teamId,
+          scores: normalized.scores,
+          totalScore: normalized.totalScore,
+          weightedScore: normalized.weightedScore,
+          feedback: normalized.feedback || '',
+          status: normalized.status,
+          duration: normalized.duration,
+          attendance: normalized.attendance || 'Present',
+          memberAttendance: normalized.memberAttendance || {},
+          textAnswers: normalized.textAnswers || {},
+          flags: normalized.flags || {},
+          startedAt: normalized.startedAt ? new Date(normalized.startedAt) : null,
+          completedAt: normalized.completedAt ? new Date(normalized.completedAt) : null,
+        });
+
+        if (!response.data?.success) {
+          throw new Error(response.data?.error || 'Failed to save evaluation.');
+        }
+
+        const saved = response.data.data;
+        const current = sessionRef.current;
+        const updated = {
+          ...current,
+          id: saved.id || current.id,
+          ...(version === saveVersionRef.current
+            ? {
+                totalScore: saved.totalScore ?? current.totalScore,
+                weightedScore: saved.weightedScore ?? current.weightedScore,
+              }
+            : {}),
+        };
+        sessionRef.current = updated;
+        setSession(updated);
+        return true;
+      } catch (err) {
+        if (pending.version === saveVersionRef.current) {
+          setError(err?.response?.data?.error || 'Failed to save evaluation. Please try again.');
+        }
+        return false;
+      }
+    };
+
+    const task = saveQueueRef.current.then(write, write);
+    saveQueueRef.current = task.then(() => undefined, () => undefined);
+    return task;
   }
 
 
@@ -631,11 +691,7 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
       totalScore: calculateRawTotal(nextScores, criteria),
 
       weightedScore: calculateWeightedScore(nextScores, criteria),
-
       status: session.status,
-
-      duration: displayDuration,
-
       startedAt: session.startedAt,
 
     };
@@ -681,13 +737,8 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
     }
 
     persistSession({
-
       ...session,
-
       scores: nextScores,
-
-      duration: displayDuration,
-
     });
 
   }
@@ -699,13 +750,8 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
     if (isReadOnly) return;
 
     persistSession({
-
       ...session,
-
       textAnswers: { ...(session.textAnswers || {}), [key]: value },
-
-      duration: displayDuration,
-
     });
 
   }
@@ -717,13 +763,8 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
     if (isReadOnly) return;
 
     persistSession({
-
       ...session,
-
       flags: { ...(session.flags || {}), [key]: Boolean(value) },
-
-      duration: displayDuration,
-
     });
 
   }
@@ -743,13 +784,8 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
     persistSession({
 
       ...session,
-
       memberAttendance: { ...currentAttendance, [memberKey]: nextAttendance },
-
       status: session.status,
-
-      duration: displayDuration,
-
     });
 
   }
@@ -757,18 +793,24 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
 
   async function submitEvaluation() {
+    const currentSession = sessionRef.current;
+    const latestRequirements = buildModelRequirements({
+      model: evalModel,
+      config: evalConfig,
+      criteria,
+      scores: currentSession.scores || {},
+      textAnswers: currentSession.textAnswers || {},
+      flags: currentSession.flags || {},
+      feedback: currentSession.feedback || '',
+      dynamicSchema: evalConfig?.dynamicSchema,
+    });
 
-    if (modelRequirements.length === 0) {
-
+    if (latestRequirements.length === 0) {
       setError('No evaluation fields are configured for this event yet.');
-
       return;
-
     }
 
-
-
-    const missingRequirements = modelRequirements.filter((requirement) => !requirement.done);
+    const missingRequirements = latestRequirements.filter((requirement) => !requirement.done);
 
     if (missingRequirements.length > 0) {
 
@@ -782,11 +824,11 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
     const nextSession = {
 
-      ...session,
+      ...currentSession,
 
-      attendance: session.attendance || 'Present',
+      attendance: currentSession.attendance || 'Present',
 
-      duration: displayDuration,
+      duration: getSessionDuration(currentSession),
 
       startedAt: null,
 
@@ -794,13 +836,13 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
       status: 'COMPLETED',
 
-      totalScore: calculateRawTotal(session.scores || {}, criteria),
+      totalScore: calculateRawTotal(currentSession.scores || {}, criteria),
 
-      weightedScore: calculateWeightedScore(session.scores || {}, criteria),
+      weightedScore: calculateWeightedScore(currentSession.scores || {}, criteria),
 
     };
 
-    if (await persistSession(nextSession)) {
+    if (await persistSession(nextSession, { immediate: true })) {
 
       setSuccess('Evaluation submitted successfully.');
       setEditingCompleted(false);
@@ -827,7 +869,7 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
     };
 
-    if (await persistSession(nextSession)) {
+    if (await persistSession(nextSession, { immediate: true })) {
 
       setSuccess('Evaluation reopened for edits.');
 
@@ -928,44 +970,13 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
             </div>
 
-            <div className={`evaluation-session-timer timer-${session.status.toLowerCase()}`}>
-              <div className="evaluation-timer-topline">
-                <span>Evaluation Timer</span>
-                <span className="evaluation-timer-status">
-                  <span className="evaluation-timer-status-dot" aria-hidden="true" />
-                  {session.status === 'IN_PROGRESS'
-                    ? 'Recording'
-                    : session.status === 'PAUSED'
-                      ? 'Paused'
-                      : session.status === 'COMPLETED'
-                        ? 'Completed'
-                        : 'Not Started'}
-                </span>
-              </div>
-              <strong>{formatDuration(displayDuration)}</strong>
-              {!isReadOnly && (
-                <div className="evaluation-timer-actions">
-                  {session.status === 'NOT_STARTED' && (
-                    <button type="button" className="evaluation-timer-button primary" onClick={startTimer}>
-                      Start
-                    </button>
-                  )}
-                  {session.status === 'IN_PROGRESS' && (
-                    <button type="button" className="evaluation-timer-button" onClick={pauseTimer}>
-                      Pause
-                    </button>
-                  )}
-                  {session.status === 'PAUSED' && (
-                    <button type="button" className="evaluation-timer-button primary" onClick={startTimer}>
-                      Resume
-                    </button>
-                  )}
-                  <button type="button" className="evaluation-timer-button" onClick={resetTimer}>
-                    Reset
-                  </button>
-                </div>
-              )}
-            </div>
+            <EvaluationTimer
+              session={session}
+              isReadOnly={isReadOnly}
+              onStart={startTimer}
+              onPause={pauseTimer}
+              onReset={resetTimer}
+            />
 
           </div>
 
@@ -1180,7 +1191,7 @@ function EvaluationSession({ eventId = 'default', judgeId, teamId }) {
 
               <div className="summary-stat"><span>Attendance</span><strong>{presentMemberCount} / {teamMembers.length} Present</strong></div>
 
-              <div className="summary-stat"><span>Time</span><strong>{formatDuration(displayDuration)}</strong></div>
+              <div className="summary-stat"><span>Time</span><strong><EvaluationDuration session={session} /></strong></div>
 
             </div>
 
